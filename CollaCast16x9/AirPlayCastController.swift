@@ -14,17 +14,17 @@ final class AirPlayCastController: ObservableObject {
 
         var label: String {
             switch self {
-            case .ultraLow: return "أسرع استجابة (LL-HLS)"
-            case .balanced: return "متوازن (0.25s)"
-            case .crisp: return "أقوى ثبات (0.35s)"
+            case .ultraLow: return "أسرع استجابة (0.25s)"
+            case .balanced: return "متوازن (0.35s)"
+            case .crisp: return "أقوى ثبات (0.50s)"
             }
         }
 
         var segmentDuration: Double {
             switch self {
-            case .ultraLow: return 0.20
-            case .balanced: return 0.25
-            case .crisp: return 0.35
+            case .ultraLow: return 0.25
+            case .balanced: return 0.35
+            case .crisp: return 0.50
             }
         }
 
@@ -200,7 +200,7 @@ final class AirPlayCastController: ObservableObject {
                 if self.lastPushedConfig != self.config {
                     await pushConfigToExtension()
                 }
-                if snap.segmentsGenerated >= 1 {
+                if snap.segmentsGenerated >= 2 {
                     attachPlayerIfNeeded(using: snap)
                     evaluatePlaybackHealth(using: snap)
                 }
@@ -327,14 +327,14 @@ final class AirPlayCastController: ObservableObject {
         }
 
         player.replaceCurrentItem(with: item)
-        player.play()
+        player.playImmediately(atRate: 1.0)
         isPlayerAttached = true
         errorMessage = nil
     }
 
     func reconnectPlayer() {
         detachPlayer()
-        if let snap = status, snap.isStreaming, snap.segmentsGenerated >= 1 {
+        if let snap = status, snap.isStreaming, snap.segmentsGenerated >= 2 {
             attachPlayerIfNeeded(using: snap)
         }
     }

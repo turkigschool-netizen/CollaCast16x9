@@ -1,9 +1,8 @@
 import Foundation
 import Network
 
-/// Lightweight Network.framework HTTP/1.1 keep-alive server supporting LL-HLS blocking playlist
-/// reloads (`_HLS_msn` / `_HLS_part`), `#EXT-X-PRELOAD-HINT` blocking part fetches,
-/// Byte-Range requests (`206 Partial Content`), and local config/status endpoints.
+/// Lightweight Network.framework HTTP/1.1 keep-alive server supporting Byte-Range requests
+/// (`206 Partial Content`) required by `AVPlayer` and AirPlay receivers, plus live crop config endpoints.
 final class LocalHTTPServer {
     private let requestedPort: UInt16
     private let store: HLSMemoryStore
@@ -220,7 +219,6 @@ final class LocalHTTPServer {
             components = URLComponents(string: "http://localhost" + (rawTarget.hasPrefix("/") ? rawTarget : "/\(rawTarget)"))
         }
         let path = components?.path ?? (rawTarget.split(separator: "?").first.map(String.init) ?? "/")
-        let queryItems = components?.queryItems ?? []
         let isHead = (method == "HEAD")
         requestLogger?("\(method) \(rawTarget)")
 
@@ -236,37 +234,10 @@ final class LocalHTTPServer {
 
         switch (method, path) {
         case ("GET", "/live.m3u8"), ("HEAD", "/live.m3u8"):
-            let msn = queryItems.first(where: { $0.name == "_HLS_msn" })?.value.flatMap(Int.init)
-            let part = queryItems.first(where: { $0.name == "_HLS_part" })?.value.flatMap(Int.init)
-            store.waitForPlaylist(msn: msn, part: part) { [weak self] playlist in
-                guard let self else {
-                    connection.cancel()
-                    return
-                }
-                self.queue.async {
-                    if let playlist, let data = playlist.data(using: .utf8) {
-                        self.sendResponse(
-                            status: "200 OK",
-                            contentType: "application/vnd.apple.mpegurl",
-                            body: data,
-                            headOnly: isHead,
-                            keepAlive: keepAlive,
-                            trailingBuffer: trailingBuffer,
-                            connection: connection
-                        )
-                    } else {
-                        self.sendResponse(
-                            status: "503 Service Unavailable",
-                            contentType: "text/plain",
-                            body: Data("Buffering stream".utf8),
-                            extraHeaders: ["Retry-After": "1"],
-                            headOnly: isHead,
-                            keepAlive: keepAlive,
-                            trailingBuffer: trailingBuffer,
-                            connection: connection
-                        )
-                    }
-                }
+            if let playlist = store.buildPlaylist(), let data = playlist.data(using: .utf8) {
+                sendResponse(status: "200 OK", contentType: "application/vnd.apple.mpegurl", body: data, headOnly: isHead, keepAlive: keepAlive, trailingBuffer: trailingBuffer, connection: connection)
+            } else {
+                sendResponse(status: "503 Service Unavailable", contentType: "text/plain", body: Data("Buffering stream".utf8), extraHeaders: ["Retry-After": "1"], headOnly: isHead, keepAlive: keepAlive, trailingBuffer: trailingBuffer, connection: connection)
             }
 
         case ("GET", "/init.mp4"), ("HEAD", "/init.mp4"):
@@ -274,26 +245,6 @@ final class LocalHTTPServer {
                 sendDataWithOptionalRange(data: initData, contentType: "video/mp4", rangeHeader: rangeHeader, headOnly: isHead, keepAlive: keepAlive, trailingBuffer: trailingBuffer, connection: connection)
             } else {
                 sendResponse(status: "404 Not Found", contentType: "text/plain", body: Data(), headOnly: isHead, keepAlive: keepAlive, trailingBuffer: trailingBuffer, connection: connection)
-            }
-
-        case ("GET", let p) where p.hasPrefix("/part_") && p.hasSuffix(".m4s"),
-             ("HEAD", let p) where p.hasPrefix("/part_") && p.hasSuffix(".m4s"):
-            if let ids = parsePartPath(p) {
-                store.waitForPart(segmentIndex: ids.msn, partIndex: ids.part) { [weak self] partData in
-                    guard let self else {
-                        connection.cancel()
-                        return
-                    }
-                    self.queue.async {
-                        if let partData {
-                            self.sendDataWithOptionalRange(data: partData, contentType: "video/iso.segment", rangeHeader: rangeHeader, headOnly: isHead, keepAlive: keepAlive, trailingBuffer: trailingBuffer, connection: connection)
-                        } else {
-                            self.sendResponse(status: "404 Not Found", contentType: "text/plain", body: Data(), headOnly: isHead, keepAlive: keepAlive, trailingBuffer: trailingBuffer, connection: connection)
-                        }
-                    }
-                }
-            } else {
-                sendResponse(status: "400 Bad Request", contentType: "text/plain", body: Data(), headOnly: isHead, keepAlive: keepAlive, trailingBuffer: trailingBuffer, connection: connection)
             }
 
         case ("GET", let p) where p.hasPrefix("/seg_") && p.hasSuffix(".m4s"),
@@ -328,23 +279,12 @@ final class LocalHTTPServer {
             store.onStopRequested?()
 
         case ("GET", "/"):
-            let info = "CollaCast 16:9 Local LL-HLS Server Active\nStream: /live.m3u8\nStatus: /status\n"
+            let info = "CollaCast 16:9 Local HLS Server Active\nStream: /live.m3u8\nStatus: /status\n"
             sendResponse(status: "200 OK", contentType: "text/plain; charset=utf-8", body: Data(info.utf8), headOnly: false, keepAlive: keepAlive, trailingBuffer: trailingBuffer, connection: connection)
 
         default:
             sendResponse(status: "404 Not Found", contentType: "text/plain", body: Data("Not Found".utf8), headOnly: isHead, keepAlive: keepAlive, trailingBuffer: trailingBuffer, connection: connection)
         }
-    }
-
-    private func parsePartPath(_ path: String) -> (msn: Int, part: Int)? {
-        let trimmed = path.replacingOccurrences(of: "/part_", with: "").replacingOccurrences(of: ".m4s", with: "")
-        let components = trimmed.split(separator: "_")
-        guard components.count == 2,
-              let msn = Int(components[0]),
-              let part = Int(components[1]) else {
-            return nil
-        }
-        return (msn, part)
     }
 
     private func sendDataWithOptionalRange(

@@ -68,10 +68,10 @@ def verify_extension_safety_and_imports():
     pipe = (ROOT / "CollaCastBroadcast/PixelCropPipeline.swift").read_text(encoding="utf-8")
     assert_true("kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange" in pipe, "PixelCropPipeline must use memory-efficient 420v buffers")
     store = (ROOT / "CollaCastBroadcast/HLSMemoryStore.swift").read_text(encoding="utf-8")
-    assert_true("CAN-BLOCK-RELOAD=YES" in store and "#EXT-X-PART:" in store, "HLSMemoryStore must emit LL-HLS partial tags and CAN-BLOCK-RELOAD=YES")
+    assert_true("#EXT-X-INDEPENDENT-SEGMENTS" in store and "seg_\\(seg.index).m4s" in store, "HLSMemoryStore must emit independent IDR HLS segments")
     srv = (ROOT / "CollaCastBroadcast/LocalHTTPServer.swift").read_text(encoding="utf-8")
-    assert_true("_HLS_msn" in srv and "keep-alive" in srv, "LocalHTTPServer must support _HLS_msn blocking reload and HTTP/1.1 keep-alive")
-    print("[PASS] Extension API safety, Swift imports, 420v memory pooling, LL-HLS & keep-alive verified.")
+    assert_true("keep-alive" in srv and "206 Partial Content" in srv, "LocalHTTPServer must support HTTP/1.1 keep-alive and Byte-Range requests")
+    print("[PASS] Extension API safety, Swift imports, 420v memory pooling, IDR HLS & keep-alive verified.")
 
 def verify_crop_math():
     ipads = [

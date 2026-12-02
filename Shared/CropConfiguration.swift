@@ -16,7 +16,7 @@ struct CropConfiguration: Codable, Equatable, Sendable {
     var targetFPS: Int
     /// Target H.264 average bitrate in bits per second.
     var bitrateBps: Int
-    /// LL-HLS partial segment interval in seconds (0.20s gives ~200ms IDR chunks).
+    /// Short independent-IDR segment interval in seconds (0.25s minimizes latency over HTTP/1.1 AirPlay).
     var segmentDurationSeconds: Double
 
     static let partsPerFullSegment = 3
@@ -51,7 +51,7 @@ struct CropConfiguration: Codable, Equatable, Sendable {
         resolutionPreset: .p1080,
         targetFPS: 30,
         bitrateBps: 5_500_000,
-        segmentDurationSeconds: 0.20
+        segmentDurationSeconds: 0.25
     )
 
     /// Computes an exact 16:9 source rectangle in upright CoreGraphics/UI coordinates (top-left origin)
