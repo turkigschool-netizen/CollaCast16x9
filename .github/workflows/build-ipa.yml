@@ -4,6 +4,12 @@ on:
   workflow_dispatch:
   push:
     branches: [ main ]
+    paths-ignore:
+      - "docs/**"
+      - "scripts/generate_pages_manifest.py"
+      - ".github/workflows/deploy-pages.yml"
+      - ".github/workflows/build-ipa.yml"
+      - "README.md"
 
 permissions:
   contents: write

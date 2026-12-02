@@ -1,0 +1,69 @@
+name: Deploy Installer Website
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - "docs/**"
+      - "scripts/generate_pages_manifest.py"
+      - ".github/workflows/deploy-pages.yml"
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "collacast-pages-only"
+  cancel-in-progress: true
+
+jobs:
+  deploy-pages:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve latest release metadata & generate manifests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY_OWNER: ${{ github.repository_owner }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          python3 -c '
+          import json, os, subprocess, urllib.request, hashlib
+          rel = json.loads(subprocess.check_output(["gh", "api", f"repos/{os.environ[\"GITHUB_REPOSITORY\"]}/releases/latest"], text=True))
+          asset = next(a for a in rel["assets"] if a["name"].endswith(".ipa"))
+          tag = rel["tag_name"]
+          ver = tag.lstrip("v").split("-build.")[0]
+          build = tag.split("-build.")[1] if "-build." in tag else "1"
+          data = urllib.request.urlopen(asset["browser_download_url"], timeout=60).read()
+          sha = hashlib.sha256(data).hexdigest()
+          env = os.environ.copy()
+          env.update({
+              "RELEASE_VERSION": ver,
+              "RELEASE_BUILD": build,
+              "RELEASE_TAG": tag,
+              "RELEASE_DATE": rel["published_at"],
+              "RELEASE_DOWNLOAD_URL": asset["browser_download_url"],
+              "RELEASE_SIZE": str(asset["size"]),
+              "RELEASE_SHA256": sha,
+          })
+          subprocess.check_call(["python3", "scripts/generate_pages_manifest.py"], env=env)
+          '
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

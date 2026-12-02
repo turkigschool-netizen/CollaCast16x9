@@ -19,9 +19,9 @@ ipa_size = int(os.environ["RELEASE_SIZE"])
 ipa_sha256 = os.environ["RELEASE_SHA256"]
 
 apps_json = {
+    "$schema": "https://github.com/SideStore/sidestore-source-types/raw/main/schema.json",
     "name": "CollaCast 16:9 Official Source",
     "identifier": "com.collacast.source",
-    "subtitle": "CollaNote 16:9 AirPlay Bridge for iPadOS",
     "sourceURL": f"{pages_base}/apps.json",
     "apps": [
         {
@@ -32,15 +32,17 @@ apps_json = {
             "localizedDescription": "يبث نافذة CollaNote المعايرة بنسبة 16:9 محليًا عبر AirPlay دون خوادم خارجية ودون تعديل التلفزيون.",
             "iconURL": f"{pages_base}/icon.png",
             "tintColor": "#0ea5e9",
-            "category": "utilities",
+            "version": version,
+            "versionDate": release_date,
+            "downloadURL": download_url,
+            "size": ipa_size,
+            "permissions": [],
             "versions": [
                 {
                     "version": version,
-                    "buildVersion": build_num,
                     "date": release_date,
                     "downloadURL": download_url,
                     "size": ipa_size,
-                    "sha256": ipa_sha256,
                     "minOSVersion": "16.0",
                 }
             ],
@@ -63,4 +65,4 @@ release_meta = {
 
 (docs / "apps.json").write_text(json.dumps(apps_json, ensure_ascii=False, indent=2), encoding="utf-8")
 (docs / "release-meta.json").write_text(json.dumps(release_meta, ensure_ascii=False, indent=2), encoding="utf-8")
-print("Generated docs/apps.json and docs/release-meta.json for", pages_base)
+print("Generated schema-compliant docs/apps.json and docs/release-meta.json for", pages_base)
