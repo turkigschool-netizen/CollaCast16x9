@@ -4,6 +4,24 @@ import CoreMedia
 import CoreVideo
 import ReplayKit
 
+private final class RequestLogRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var entries: [String] = []
+
+    func append(_ entry: String) {
+        lock.lock()
+        entries.append(entry)
+        lock.unlock()
+    }
+
+    func joined() -> String {
+        lock.lock()
+        let out = entries.joined(separator: " | ")
+        lock.unlock()
+        return out
+    }
+}
+
 final class CollaCastRuntimeTests: XCTestCase {
 
     func testCropGeometry16x9Invariants() {
@@ -143,6 +161,10 @@ final class CollaCastRuntimeTests: XCTestCase {
         try await runEndToEndAVPlayerVerification(mode: .minimalShortIDR, label: "DirectShortIDR")
     }
 
+    func testAbsoluteURIPlaylistAVPlayerPlayback() async throws {
+        try await runEndToEndAVPlayerVerification(mode: .minimalAbsoluteURIs, label: "AbsoluteURI")
+    }
+
     func testLLHLSPartialStreamAVPlayerPlayback() async throws {
         try await runEndToEndAVPlayerVerification(mode: .llhls, label: "LLHLS")
     }
@@ -157,17 +179,16 @@ final class CollaCastRuntimeTests: XCTestCase {
         store.updateConfig(cfg)
         store.setStreaming(true)
 
-        let logLock = NSLock()
-        var requestLog: [String] = []
-
+        let recorder = RequestLogRecorder()
         let server = LocalHTTPServer(port: 0, store: store)
         server.requestLogger = { entry in
-            logLock.lock()
-            requestLog.append(entry)
-            logLock.unlock()
+            recorder.append(entry)
         }
         try server.start(waitUntilReady: 3.0)
         defer { server.stop() }
+        if mode == .minimalAbsoluteURIs {
+            store.setBaseURLPrefix("http://127.0.0.1:\(server.actualPort)/")
+        }
 
         let encoder = HLSSegmentEncoder(store: store)
         encoder.start()
@@ -228,9 +249,7 @@ final class CollaCastRuntimeTests: XCTestCase {
 
         var diagnosticSummary = ""
         if !becameReady {
-            logLock.lock()
-            let reqSummary = requestLog.joined(separator: " | ")
-            logLock.unlock()
+            let reqSummary = recorder.joined()
             let errorEvents = (item.errorLog()?.events ?? []).map { ev in
                 "code=\(ev.errorStatusCode) domain=\(ev.errorDomain) uri=\(ev.uri ?? "-") comment=\(ev.errorComment ?? "-")"
             }.joined(separator: " ; ")

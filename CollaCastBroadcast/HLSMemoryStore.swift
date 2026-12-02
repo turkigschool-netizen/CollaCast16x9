@@ -47,7 +47,7 @@ final class HLSMemoryStore: @unchecked Sendable {
     private var nextSequence = 1
     private var maxPartDurationSeen = 0.25
     var playlistMode: PlaylistMode
-    var baseURLPrefix: String?
+    private var baseURLPrefix: String?
 
     private var playlistWaiters: [UUID: PlaylistWaiter] = [:]
     private var partWaiters: [UUID: PartWaiter] = [:]
@@ -135,6 +135,12 @@ final class HLSMemoryStore: @unchecked Sendable {
     func setInitSegment(_ data: Data) {
         lock.lock()
         initSegment = data
+        lock.unlock()
+    }
+
+    func setBaseURLPrefix(_ prefix: String?) {
+        lock.lock()
+        baseURLPrefix = prefix
         lock.unlock()
     }
 
