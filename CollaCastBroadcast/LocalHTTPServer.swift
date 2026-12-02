@@ -11,6 +11,7 @@ final class LocalHTTPServer {
     private var listener: NWListener?
     private let stateLock = NSLock()
     private var resolvedPort: UInt16
+    var requestLogger: ((String) -> Void)?
 
     var actualPort: UInt16 {
         stateLock.lock()
@@ -189,10 +190,16 @@ final class LocalHTTPServer {
 
         let method = String(parts[0]).uppercased()
         let rawTarget = String(parts[1])
-        let components = URLComponents(string: "http://localhost" + (rawTarget.hasPrefix("/") ? rawTarget : "/\(rawTarget)"))
+        let components: URLComponents?
+        if rawTarget.hasPrefix("http://") || rawTarget.hasPrefix("https://") {
+            components = URLComponents(string: rawTarget)
+        } else {
+            components = URLComponents(string: "http://localhost" + (rawTarget.hasPrefix("/") ? rawTarget : "/\(rawTarget)"))
+        }
         let path = components?.path ?? (rawTarget.split(separator: "?").first.map(String.init) ?? "/")
         let queryItems = components?.queryItems ?? []
         let isHead = (method == "HEAD")
+        requestLogger?("\(method) \(rawTarget)")
 
         var rangeHeader: String?
         for line in lines.dropFirst() {

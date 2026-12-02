@@ -36,9 +36,11 @@ final class HLSMemoryStore: @unchecked Sendable {
     private var initSegment: Data?
     private var segments: [Segment] = []
     private var pendingParts: [PartialSegment] = []
-    private let maxSegments = 6
-    private let partsToRetainHistory = 2
+    private let maxSegments = 8
+    private let partsToRetainHistory = 3
     private var nextSequence = 1
+    private var maxPartDurationSeen = 0.25
+    var enableLLHLSParts: Bool
 
     private var playlistWaiters: [UUID: PlaylistWaiter] = [:]
     private var partWaiters: [UUID: PartWaiter] = [:]
@@ -57,8 +59,9 @@ final class HLSMemoryStore: @unchecked Sendable {
     var onConfigChanged: ((CropConfiguration) -> Void)?
     var onStopRequested: (() -> Void)?
 
-    init(port: UInt16 = CropConfiguration.defaultPort) {
+    init(port: UInt16 = CropConfiguration.defaultPort, enableLLHLSParts: Bool = true) {
         self.activePort = port
+        self.enableLLHLSParts = enableLLHLSParts
     }
 
     func setStreaming(_ streaming: Bool) {
@@ -71,6 +74,7 @@ final class HLSMemoryStore: @unchecked Sendable {
             nextSequence = 1
             partsGeneratedCount = 0
             lastSegmentDuration = 0.0
+            maxPartDurationSeen = 0.25
         }
         let pWaiters = playlistWaiters
         let chunkWaiters = partWaiters
@@ -128,7 +132,8 @@ final class HLSMemoryStore: @unchecked Sendable {
     }
 
     /// Appends one `0.20s` independent IDR fMP4 fragment (`moof+mdat`).
-    /// Immediately exposes it as `#EXT-X-PART` and merges every `partsPerFullSegment` parts into a full `.m4s`.
+    /// When `enableLLHLSParts` is true, immediately exposes it as `#EXT-X-PART` and merges every
+    /// `partsPerFullSegment` parts into a full `.m4s`; otherwise publishes it immediately as a direct segment.
     func appendPartChunk(_ data: Data, duration: Double) {
         lock.lock()
         guard isStreaming else {
@@ -137,41 +142,50 @@ final class HLSMemoryStore: @unchecked Sendable {
         }
 
         let safeDuration = max(0.05, duration)
-        let partIndex = pendingParts.count
-        let msn = nextSequence
-        let part = PartialSegment(index: partIndex, duration: safeDuration, data: data)
-
+        maxPartDurationSeen = max(maxPartDurationSeen, safeDuration)
         partsGeneratedCount += 1
         lastSegmentDuration = safeDuration
-        pendingParts.append(part)
 
-        if pendingParts.count >= CropConfiguration.partsPerFullSegment {
-            let totalDuration = pendingParts.reduce(0.0) { $0 + $1.duration }
-            let totalBytes = pendingParts.reduce(0) { $0 + $1.data.count }
-            var combined = Data(capacity: totalBytes)
-            for p in pendingParts {
-                combined.append(p.data)
-            }
-            let finishedSeg = Segment(
-                index: msn,
-                duration: totalDuration,
-                data: combined,
-                parts: pendingParts
-            )
-            segments.append(finishedSeg)
-            pendingParts.removeAll(keepingCapacity: true)
-            nextSequence += 1
+        let msn = nextSequence
+        let partIndex: Int
+        if enableLLHLSParts {
+            partIndex = pendingParts.count
+            let part = PartialSegment(index: partIndex, duration: safeDuration, data: data)
+            pendingParts.append(part)
 
-            if segments.count > maxSegments {
-                segments.removeFirst(segments.count - maxSegments)
-            }
-            // Strip part slices from older segments beyond `partsToRetainHistory` to keep memory minimal.
-            if segments.count > partsToRetainHistory {
-                let cutoff = segments.count - partsToRetainHistory
-                for i in 0..<cutoff where !segments[i].parts.isEmpty {
-                    let s = segments[i]
-                    segments[i] = Segment(index: s.index, duration: s.duration, data: s.data, parts: [])
+            if pendingParts.count >= CropConfiguration.partsPerFullSegment {
+                let totalDuration = pendingParts.reduce(0.0) { $0 + $1.duration }
+                let totalBytes = pendingParts.reduce(0) { $0 + $1.data.count }
+                var combined = Data(capacity: totalBytes)
+                for p in pendingParts {
+                    combined.append(p.data)
                 }
+                let finishedSeg = Segment(
+                    index: msn,
+                    duration: totalDuration,
+                    data: combined,
+                    parts: pendingParts
+                )
+                segments.append(finishedSeg)
+                pendingParts.removeAll(keepingCapacity: true)
+                nextSequence += 1
+            }
+        } else {
+            partIndex = 0
+            let finishedSeg = Segment(index: msn, duration: safeDuration, data: data, parts: [])
+            segments.append(finishedSeg)
+            nextSequence += 1
+        }
+
+        if segments.count > maxSegments {
+            segments.removeFirst(segments.count - maxSegments)
+        }
+        // Strip part slices from older segments beyond `partsToRetainHistory` to keep memory minimal.
+        if segments.count > partsToRetainHistory {
+            let cutoff = segments.count - partsToRetainHistory
+            for i in 0..<cutoff where !segments[i].parts.isEmpty {
+                let s = segments[i]
+                segments[i] = Segment(index: s.index, duration: s.duration, data: s.data, parts: [])
             }
         }
 
@@ -373,11 +387,28 @@ final class HLSMemoryStore: @unchecked Sendable {
             return nil
         }
 
-        let partTarget = max(0.22, ceil((config.segmentDurationSeconds * 1.25) * 100.0) / 100.0)
-        let partHoldBack = max(partTarget * 2.2, 0.50)
-        let holdBack = max(0.80, config.segmentDurationSeconds * Double(CropConfiguration.partsPerFullSegment) * 1.35)
-        let maxPartSeen = segments.flatMap(\.parts).map(\.duration).max() ?? partTarget
-        let effectivePartTarget = max(partTarget, maxPartSeen)
+        if !enableLLHLSParts {
+            let holdBack = max(0.45, config.segmentDurationSeconds * 2.2)
+            let maxSegDur = max(1, Int(ceil(segments.map(\.duration).max() ?? 1.0)))
+            var lines: [String] = [
+                "#EXTM3U",
+                "#EXT-X-VERSION:7",
+                "#EXT-X-TARGETDURATION:\(maxSegDur)",
+                "#EXT-X-INDEPENDENT-SEGMENTS",
+                String(format: "#EXT-X-SERVER-CONTROL:HOLD-BACK=%.3f", holdBack),
+                "#EXT-X-MEDIA-SEQUENCE:\(first.index)",
+                "#EXT-X-MAP:URI=\"init.mp4\""
+            ]
+            for seg in segments {
+                lines.append(String(format: "#EXTINF:%.6f,", seg.duration))
+                lines.append("seg_\(seg.index).m4s")
+            }
+            return lines.joined(separator: "\n") + "\n"
+        }
+
+        let basePartTarget = max(0.30, ceil((maxPartDurationSeen * 1.15) * 100.0) / 100.0)
+        let partHoldBack = max(basePartTarget * 2.2, 0.70)
+        let holdBack = max(1.00, config.segmentDurationSeconds * Double(CropConfiguration.partsPerFullSegment) * 1.5)
         let maxSegDur = max(1, Int(ceil(segments.map(\.duration).max() ?? 1.0)))
 
         var lines: [String] = [
@@ -386,7 +417,7 @@ final class HLSMemoryStore: @unchecked Sendable {
             "#EXT-X-TARGETDURATION:\(maxSegDur)",
             "#EXT-X-INDEPENDENT-SEGMENTS",
             String(format: "#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,HOLD-BACK=%.3f,PART-HOLD-BACK=%.3f", holdBack, partHoldBack),
-            String(format: "#EXT-X-PART-INF:PART-TARGET=%.6f", effectivePartTarget),
+            String(format: "#EXT-X-PART-INF:PART-TARGET=%.6f", basePartTarget),
             "#EXT-X-MEDIA-SEQUENCE:\(first.index)",
             "#EXT-X-MAP:URI=\"init.mp4\""
         ]

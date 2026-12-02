@@ -59,6 +59,14 @@ final class HLSSegmentEncoder: NSObject, AVAssetWriterDelegate {
         }
     }
 
+    func stopAsync() async {
+        await withCheckedContinuation { cont in
+            stop {
+                cont.resume()
+            }
+        }
+    }
+
     func reconfigureIfNeeded(config: CropConfiguration) {
         encodeQueue.async { [weak self] in
             guard let self, !self.isStopped else { return }
@@ -131,9 +139,8 @@ final class HLSSegmentEncoder: NSObject, AVAssetWriterDelegate {
             AVVideoCompressionPropertiesKey: [
                 AVVideoAverageBitRateKey: config.bitrateBps,
                 AVVideoMaxKeyFrameIntervalKey: keyFrameCount,
-                AVVideoMaxKeyFrameIntervalDurationKey: config.segmentDurationSeconds,
                 AVVideoExpectedSourceFrameRateKey: config.targetFPS,
-                AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
+                AVVideoProfileLevelKey: AVVideoProfileLevelH264MainAutoLevel,
                 AVVideoH264EntropyModeKey: AVVideoH264EntropyModeCABAC,
                 AVVideoAllowFrameReorderingKey: false
             ]

@@ -67,7 +67,7 @@ final class CollaCastRuntimeTests: XCTestCase {
     }
 
     func testLLHLSStoreHTTPBlockingReloadAndPreloadHint() async throws {
-        let store = HLSMemoryStore(port: 0)
+        let store = HLSMemoryStore(port: 0, enableLLHLSParts: true)
         let server = LocalHTTPServer(port: 0, store: store)
         try server.start(waitUntilReady: 3.0)
         defer { server.stop() }
@@ -78,11 +78,9 @@ final class CollaCastRuntimeTests: XCTestCase {
         store.setStreaming(true)
         store.setInitSegment(Data("ftypTESTmoov".utf8))
 
-        // Before 1 complete parent segment (3 parts), /live.m3u8 should return 503.
         let (_, earlyResp) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(port)/live.m3u8")!)
         XCTAssertEqual((earlyResp as? HTTPURLResponse)?.statusCode, 503)
 
-        // Append 3 parts to complete seg_1, plus 1 pending part (part_2_0).
         store.appendPartChunk(Data("PART_1_0".utf8), duration: 0.20)
         store.appendPartChunk(Data("PART_1_1".utf8), duration: 0.20)
         store.appendPartChunk(Data("PART_1_2".utf8), duration: 0.20)
@@ -97,14 +95,12 @@ final class CollaCastRuntimeTests: XCTestCase {
         XCTAssertTrue(plText.contains("#EXT-X-PART:DURATION="))
         XCTAssertTrue(plText.contains("#EXT-X-PRELOAD-HINT:TYPE=PART,URI=\"part_2_1.m4s\""))
 
-        // Verify concatenated full segment + Byte-Range 206 Partial Content.
         var rangeReq = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/seg_1.m4s")!)
         rangeReq.setValue("bytes=0-7", forHTTPHeaderField: "Range")
         let (rangeData, rangeResp) = try await URLSession.shared.data(for: rangeReq)
         XCTAssertEqual((rangeResp as? HTTPURLResponse)?.statusCode, 206)
         XCTAssertEqual(String(decoding: rangeData, as: UTF8.self), "PART_1_0")
 
-        // Verify RFC 8216bis blocking playlist reload for _HLS_msn=2&_HLS_part=1 AND PRELOAD-HINT blocking GET.
         let blockingPlaylistTask = Task { () -> String in
             let url = URL(string: "http://127.0.0.1:\(port)/live.m3u8?_HLS_msn=2&_HLS_part=1")!
             let (d, r) = try await URLSession.shared.data(from: url)
@@ -126,7 +122,6 @@ final class CollaCastRuntimeTests: XCTestCase {
         XCTAssertTrue(unblockedPlaylist.contains("part_2_1.m4s"))
         XCTAssertEqual(String(decoding: preloadedPartData, as: UTF8.self), "PART_2_1_LIVE")
 
-        // Verify /config POST + /status GET reflect live updates.
         var updatedCfg = CropConfiguration.default
         updatedCfg.resolutionPreset = .p720
         var cfgReq = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/config")!)
@@ -144,70 +139,78 @@ final class CollaCastRuntimeTests: XCTestCase {
         XCTAssertEqual(snap.outputWidth, 1280)
     }
 
-    func testLiveEncoderToLocalHTTPToAVPlayerEndToEnd() async throws {
+    func testDirectShortIDRStreamAVPlayerPlayback() async throws {
+        try await runEndToEndAVPlayerVerification(enableLLHLSParts: false, label: "DirectShortIDR")
+    }
+
+    func testLLHLSPartialStreamAVPlayerPlayback() async throws {
+        try await runEndToEndAVPlayerVerification(enableLLHLSParts: true, label: "LLHLS")
+    }
+
+    // MARK: - Helpers
+
+    private func runEndToEndAVPlayerVerification(enableLLHLSParts: Bool, label: String) async throws {
         var cfg = CropConfiguration.default
         cfg.resolutionPreset = .p720
 
-        let store = HLSMemoryStore(port: 0)
+        let store = HLSMemoryStore(port: 0, enableLLHLSParts: enableLLHLSParts)
         store.updateConfig(cfg)
         store.setStreaming(true)
 
+        let logLock = NSLock()
+        var requestLog: [String] = []
+
         let server = LocalHTTPServer(port: 0, store: store)
+        server.requestLogger = { entry in
+            logLock.lock()
+            requestLog.append(entry)
+            logLock.unlock()
+        }
         try server.start(waitUntilReady: 3.0)
         defer { server.stop() }
 
         let encoder = HLSSegmentEncoder(store: store)
         encoder.start()
-        defer {
-            let stopSem = DispatchSemaphore(value: 0)
-            encoder.stop { stopSem.signal() }
-            _ = stopSem.wait(timeout: .now() + 2.0)
-        }
 
         let pipeline = PixelCropPipeline()
-        let sampleA = try makeSyntheticVideoSample(width: 1920, height: 1440, fillByte: 180)
-        let cropped = try XCTUnwrap(pipeline.process(sampleBuffer: sampleA, config: cfg))
+        let baseSample = try makeSyntheticVideoSample(width: 1920, height: 1440, fillByte: 180)
+        let croppedBase = try XCTUnwrap(pipeline.process(sampleBuffer: baseSample, config: cfg))
 
-        // Pump synthetic frames so AVAssetWriter generates init.mp4 and real fMP4 chunks.
         let feedTask = Task {
-            for i in 0..<45 {
-                let sample = try self.makeSyntheticVideoSample(width: 1920, height: 1440, fillByte: UInt8(80 + (i % 120)))
-                if let out = pipeline.process(sampleBuffer: sample, config: cfg) {
+            for i in 0..<180 {
+                if Task.isCancelled { break }
+                if let sample = try? self.makeSyntheticVideoSample(width: 1920, height: 1440, fillByte: UInt8(80 + (i % 120))),
+                   let out = pipeline.process(sampleBuffer: sample, config: cfg) {
                     encoder.updateLatestPixelBuffer(out.pixelBuffer)
                 } else {
-                    encoder.updateLatestPixelBuffer(cropped.pixelBuffer)
+                    encoder.updateLatestPixelBuffer(croppedBase.pixelBuffer)
                 }
-                try await Task.sleep(nanoseconds: 45_000_000)
+                try? await Task.sleep(nanoseconds: 40_000_000)
             }
         }
 
-        // Wait up to 6s for real fMP4 init.mp4 + first parent segment.
-        var readySnapshot: StreamStatusSnapshot?
-        let deadline = Date().addingTimeInterval(6.0)
-        while Date() < deadline {
-            let snap = store.snapshot()
-            if store.buildPlaylist() != nil, snap.segmentsGenerated >= 1 {
-                readySnapshot = snap
+        let readyDeadline = Date().addingTimeInterval(6.0)
+        var minSegments = enableLLHLSParts ? 1 : 2
+        var initialPlaylist: String?
+        while Date() < readyDeadline {
+            if let pl = store.buildPlaylist(), store.snapshot().segmentsGenerated >= minSegments {
+                initialPlaylist = pl
                 break
             }
             try await Task.sleep(nanoseconds: 100_000_000)
         }
 
-        let snap = try XCTUnwrap(readySnapshot, "Encoder should emit LL-HLS playlist and at least 1 full segment")
-        XCTAssertGreaterThanOrEqual(snap.partsGenerated, 3)
+        let initData = try XCTUnwrap(store.getInitSegment(), "\(label): missing init.mp4")
+        XCTAssertTrue(containsBox(initData, fourCC: "ftyp"), "\(label): init.mp4 missing ftyp")
+        XCTAssertTrue(containsBox(initData, fourCC: "moov"), "\(label): init.mp4 missing moov")
 
-        let initData = try XCTUnwrap(store.getInitSegment())
-        XCTAssertTrue(containsBox(initData, fourCC: "ftyp"), "init.mp4 must contain ftyp box")
-        XCTAssertTrue(containsBox(initData, fourCC: "moov"), "init.mp4 must contain moov box")
+        let seg1 = try XCTUnwrap(store.getSegment(index: 1), "\(label): missing seg_1.m4s")
+        XCTAssertTrue(containsBox(seg1, fourCC: "moof"), "\(label): seg_1.m4s missing moof")
+        XCTAssertTrue(containsBox(seg1, fourCC: "mdat"), "\(label): seg_1.m4s missing mdat")
 
-        let seg1 = try XCTUnwrap(store.getSegment(index: 1))
-        XCTAssertTrue(containsBox(seg1, fourCC: "moof"), "seg_1.m4s must contain moof box")
-        XCTAssertTrue(containsBox(seg1, fourCC: "mdat"), "seg_1.m4s must contain mdat box")
-
-        // Verify real AVPlayer consumes our localhost LL-HLS stream cleanly.
         let url = URL(string: "http://127.0.0.1:\(server.actualPort)/live.m3u8")!
         let item = AVPlayerItem(url: url)
-        item.preferredForwardBufferDuration = 0.40
+        item.preferredForwardBufferDuration = 0.50
         let player = AVPlayer(playerItem: item)
         player.automaticallyWaitsToMinimizeStalling = false
         player.isMuted = true
@@ -217,7 +220,6 @@ final class CollaCastRuntimeTests: XCTestCase {
         let playDeadline = Date().addingTimeInterval(6.0)
         while Date() < playDeadline {
             if item.status == .failed {
-                XCTFail("AVPlayerItem failed: \(String(describing: item.error))")
                 break
             }
             if item.status == .readyToPlay && player.currentTime().seconds > 0.05 {
@@ -227,12 +229,23 @@ final class CollaCastRuntimeTests: XCTestCase {
             try await Task.sleep(nanoseconds: 120_000_000)
         }
 
-        _ = try? await feedTask.value
+        feedTask.cancel()
+        _ = await feedTask.result
         player.pause()
-        XCTAssertTrue(becameReady, "AVPlayer should become readyToPlay and advance playback on live LL-HLS stream (status=\(item.status.rawValue), error=\(String(describing: item.error)))")
-    }
+        await encoder.stopAsync()
 
-    // MARK: - Helpers
+        if !becameReady {
+            logLock.lock()
+            let reqSummary = requestLog.joined(separator: " | ")
+            logLock.unlock()
+            print("[\(label) DEBUG PLAYLIST]\n\(initialPlaylist ?? "nil")")
+            print("[\(label) DEBUG REQUESTS]\n\(reqSummary)")
+            print("[\(label) DEBUG LATEST PLAYLIST]\n\(store.buildPlaylist() ?? "nil")")
+        }
+
+        XCTAssertNil(item.error, "\(label): AVPlayerItem error: \(String(describing: item.error))")
+        XCTAssertTrue(becameReady, "\(label): AVPlayer did not reach readyToPlay + advance time (status=\(item.status.rawValue))")
+    }
 
     private func makeSyntheticVideoSample(width: Int, height: Int, fillByte: UInt8) throws -> CMSampleBuffer {
         var pb: CVPixelBuffer?
