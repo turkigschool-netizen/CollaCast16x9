@@ -70,3 +70,22 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.collacast.app.broadcast
         CODE_SIGN_ENTITLEMENTS: CollaCastBroadcast/CollaCastBroadcast.entitlements
         APPLICATION_EXTENSION_API_ONLY: "YES"
+
+  CollaCast16x9Tests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: CollaCast16x9Tests
+      - path: Shared
+      - path: CollaCastBroadcast/HLSMemoryStore.swift
+      - path: CollaCastBroadcast/LocalHTTPServer.swift
+      - path: CollaCastBroadcast/HLSSegmentEncoder.swift
+      - path: CollaCastBroadcast/PixelCropPipeline.swift
+    dependencies:
+      - target: CollaCast16x9
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.collacast.app.tests
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/CollaCast16x9.app/CollaCast16x9"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+        GENERATE_INFOPLIST_FILE: "YES"

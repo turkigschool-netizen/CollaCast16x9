@@ -21,7 +21,6 @@ final class PixelCropPipeline {
     init() {
         self.ciContext = CIContext(options: [
             .cacheIntermediates: false,
-            .useSoftwareRenderer: false,
             .priorityRequestLow: false
         ])
     }

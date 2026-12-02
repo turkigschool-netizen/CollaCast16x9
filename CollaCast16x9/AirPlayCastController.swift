@@ -14,25 +14,25 @@ final class AirPlayCastController: ObservableObject {
 
         var label: String {
             switch self {
-            case .ultraLow: return "سريع (0.25s)"
-            case .balanced: return "متوازن (0.35s)"
-            case .crisp: return "فائق الوضوح (0.5s)"
+            case .ultraLow: return "أسرع استجابة (LL-HLS)"
+            case .balanced: return "متوازن (0.25s)"
+            case .crisp: return "أقوى ثبات (0.35s)"
             }
         }
 
         var segmentDuration: Double {
             switch self {
-            case .ultraLow: return 0.25
-            case .balanced: return 0.35
-            case .crisp: return 0.50
+            case .ultraLow: return 0.20
+            case .balanced: return 0.25
+            case .crisp: return 0.35
             }
         }
 
         var bitrateBps: Int {
             switch self {
-            case .ultraLow: return 4_200_000
-            case .balanced: return 5_000_000
-            case .crisp: return 7_000_000
+            case .ultraLow: return 5_500_000
+            case .balanced: return 4_800_000
+            case .crisp: return 6_500_000
             }
         }
     }
@@ -59,7 +59,7 @@ final class AirPlayCastController: ObservableObject {
 
     let player = AVPlayer()
 
-    private let configDefaultsKey = "CollaCast16x9.CropConfiguration.v2"
+    private let configDefaultsKey = "CollaCast16x9.CropConfiguration.v3"
     private let autoStopKey = "CollaCast16x9.AutoStopMinutes.v1"
     private var pollTimer: Timer?
     private var kvoAirPlayToken: NSKeyValueObservation?
@@ -74,8 +74,8 @@ final class AirPlayCastController: ObservableObject {
 
     var selectedProfile: LatencyProfile {
         get {
-            if config.segmentDurationSeconds <= 0.28 { return .ultraLow }
-            if config.segmentDurationSeconds <= 0.42 { return .balanced }
+            if config.segmentDurationSeconds <= 0.22 { return .ultraLow }
+            if config.segmentDurationSeconds <= 0.30 { return .balanced }
             return .crisp
         }
         set {
@@ -95,7 +95,7 @@ final class AirPlayCastController: ObservableObject {
         if UserDefaults.standard.object(forKey: autoStopKey) != nil {
             self.autoStopMinutes = UserDefaults.standard.integer(forKey: autoStopKey)
         } else {
-            self.autoStopMinutes = 60
+            self.autoStopMinutes = 90
         }
 
         configurePlayerForBackgroundAirPlay()
@@ -164,7 +164,7 @@ final class AirPlayCastController: ObservableObject {
 
     private func startPollingExtension() {
         pollTimer?.invalidate()
-        pollTimer = Timer.scheduledTimer(withTimeInterval: 0.8, repeats: true) { [weak self] _ in
+        pollTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 await self?.pollOnce()
             }
@@ -198,7 +198,7 @@ final class AirPlayCastController: ObservableObject {
                 if self.lastPushedConfig != self.config {
                     await pushConfigToExtension()
                 }
-                if snap.segmentsGenerated >= 2 {
+                if snap.segmentsGenerated >= 1 {
                     attachPlayerIfNeeded(using: snap)
                     evaluatePlaybackHealth(using: snap)
                 }
@@ -311,7 +311,7 @@ final class AirPlayCastController: ObservableObject {
         streamURLString = targetString
 
         let item = AVPlayerItem(url: url)
-        item.preferredForwardBufferDuration = max(0.2, config.segmentDurationSeconds)
+        item.preferredForwardBufferDuration = max(0.35, config.segmentDurationSeconds * 1.8)
         item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
 
         kvoItemStatusToken?.invalidate()
@@ -332,7 +332,7 @@ final class AirPlayCastController: ObservableObject {
 
     func reconnectPlayer() {
         detachPlayer()
-        if let snap = status, snap.isStreaming, snap.segmentsGenerated >= 2 {
+        if let snap = status, snap.isStreaming, snap.segmentsGenerated >= 1 {
             attachPlayerIfNeeded(using: snap)
         }
     }

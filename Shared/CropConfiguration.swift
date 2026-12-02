@@ -16,8 +16,10 @@ struct CropConfiguration: Codable, Equatable, Sendable {
     var targetFPS: Int
     /// Target H.264 average bitrate in bits per second.
     var bitrateBps: Int
-    /// HLS segment interval in seconds (shorter lowers latency; 0.35s balances speed and AirPlay stability).
+    /// LL-HLS partial segment interval in seconds (0.20s gives ~200ms IDR chunks).
     var segmentDurationSeconds: Double
+
+    static let partsPerFullSegment = 3
 
     enum ResolutionPreset: String, Codable, CaseIterable, Identifiable, Sendable {
         case p1080 = "1080p"
@@ -44,12 +46,12 @@ struct CropConfiguration: Codable, Equatable, Sendable {
 
     static let `default` = CropConfiguration(
         normalizedX: 0.0,
-        normalizedY: 0.035,
+        normalizedY: 0.032,
         normalizedWidth: 1.0,
         resolutionPreset: .p1080,
         targetFPS: 30,
-        bitrateBps: 5_000_000,
-        segmentDurationSeconds: 0.35
+        bitrateBps: 5_500_000,
+        segmentDurationSeconds: 0.20
     )
 
     /// Computes an exact 16:9 source rectangle in upright CoreGraphics/UI coordinates (top-left origin)
@@ -93,6 +95,7 @@ struct StreamStatusSnapshot: Codable, Sendable {
     var activePort: UInt16
     var lanIPv4: String?
     var segmentsGenerated: Int
+    var partsGenerated: Int
     var framesProcessed: Int
     var framesDropped: Int
     var inputWidth: Int

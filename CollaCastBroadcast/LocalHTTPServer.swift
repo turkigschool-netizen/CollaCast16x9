@@ -1,32 +1,78 @@
 import Foundation
 import Network
 
-/// Lightweight Network.framework HTTP/1.1 server supporting Byte-Range requests (`206 Partial Content`)
-/// required by `AVPlayer` and AirPlay receivers, plus live crop configuration endpoints.
+/// Lightweight Network.framework HTTP/1.1 keep-alive server supporting LL-HLS blocking playlist
+/// reloads (`_HLS_msn` / `_HLS_part`), `#EXT-X-PRELOAD-HINT` blocking part fetches,
+/// Byte-Range requests (`206 Partial Content`), and local config/status endpoints.
 final class LocalHTTPServer {
-    private let port: UInt16
+    private let requestedPort: UInt16
     private let store: HLSMemoryStore
     private let queue = DispatchQueue(label: "com.collacast.http", qos: .userInitiated)
     private var listener: NWListener?
+    private let stateLock = NSLock()
+    private var resolvedPort: UInt16
+
+    var actualPort: UInt16 {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return resolvedPort
+    }
 
     init(port: UInt16 = CropConfiguration.defaultPort, store: HLSMemoryStore) {
-        self.port = port
+        self.requestedPort = port
+        self.resolvedPort = port
         self.store = store
     }
 
-    func start() throws {
+    func start(waitUntilReady timeoutSeconds: Double = 2.0) throws {
         guard listener == nil else { return }
         let params = NWParameters.tcp
         params.allowLocalEndpointReuse = true
-        guard let nwPort = NWEndpoint.Port(rawValue: port) else {
-            throw NSError(domain: "CollaCastHTTP", code: -1, userInfo: [NSLocalizedDescriptionKey: "Invalid port"])
+
+        let newListener: NWListener
+        if requestedPort == 0 {
+            newListener = try NWListener(using: params)
+        } else {
+            guard let nwPort = NWEndpoint.Port(rawValue: requestedPort) else {
+                throw NSError(domain: "CollaCastHTTP", code: -1, userInfo: [NSLocalizedDescriptionKey: "Invalid port"])
+            }
+            newListener = try NWListener(using: params, on: nwPort)
         }
-        let listener = try NWListener(using: params, on: nwPort)
-        listener.newConnectionHandler = { [weak self] connection in
+
+        let readySem = DispatchSemaphore(value: 0)
+        var startError: Error?
+
+        newListener.stateUpdateHandler = { [weak self] state in
+            switch state {
+            case .ready:
+                if let p = newListener.port?.rawValue {
+                    self?.stateLock.lock()
+                    self?.resolvedPort = p
+                    self?.stateLock.unlock()
+                }
+                readySem.signal()
+            case .failed(let err):
+                startError = err
+                readySem.signal()
+            case .cancelled:
+                readySem.signal()
+            default:
+                break
+            }
+        }
+
+        newListener.newConnectionHandler = { [weak self] connection in
             self?.handleConnection(connection)
         }
-        listener.start(queue: queue)
-        self.listener = listener
+        newListener.start(queue: queue)
+        self.listener = newListener
+
+        _ = readySem.wait(timeout: .now() + timeoutSeconds)
+        if let startError {
+            newListener.cancel()
+            self.listener = nil
+            throw startError
+        }
     }
 
     func stop() {
@@ -40,6 +86,16 @@ final class LocalHTTPServer {
     }
 
     private func receiveHTTPRequest(on connection: NWConnection, buffer: Data) {
+        if let parsed = tryExtractNextRequest(from: buffer) {
+            dispatchRequest(
+                headerString: parsed.header,
+                body: parsed.body,
+                trailingBuffer: parsed.remaining,
+                connection: connection
+            )
+            return
+        }
+
         connection.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, error in
             guard let self else {
                 connection.cancel()
@@ -49,22 +105,20 @@ final class LocalHTTPServer {
                 connection.cancel()
                 return
             }
+
             var accumulated = buffer
             if let data {
                 accumulated.append(data)
             }
 
-            if let headerRange = accumulated.range(of: Data("\r\n\r\n".utf8)) {
-                let headerData = accumulated[..<headerRange.lowerBound]
-                let bodyOffset = headerRange.upperBound
-                let headerStr = String(data: headerData, encoding: .utf8) ?? ""
-                let contentLength = self.parseContentLength(from: headerStr)
-
-                if accumulated.count - bodyOffset >= contentLength {
-                    let bodyData = accumulated.subdata(in: bodyOffset..<(bodyOffset + contentLength))
-                    self.dispatchRequest(headerString: headerStr, body: bodyData, connection: connection)
-                    return
-                }
+            if let parsed = self.tryExtractNextRequest(from: accumulated) {
+                self.dispatchRequest(
+                    headerString: parsed.header,
+                    body: parsed.body,
+                    trailingBuffer: parsed.remaining,
+                    connection: connection
+                )
+                return
             }
 
             if isComplete || accumulated.count > 262_144 {
@@ -73,6 +127,24 @@ final class LocalHTTPServer {
             }
             self.receiveHTTPRequest(on: connection, buffer: accumulated)
         }
+    }
+
+    private func tryExtractNextRequest(from accumulated: Data) -> (header: String, body: Data, remaining: Data)? {
+        guard let headerRange = accumulated.range(of: Data("\r\n\r\n".utf8)) else {
+            return nil
+        }
+        let headerData = accumulated[..<headerRange.lowerBound]
+        let bodyOffset = headerRange.upperBound
+        let headerStr = String(data: headerData, encoding: .utf8) ?? ""
+        let contentLength = parseContentLength(from: headerStr)
+
+        guard accumulated.count - bodyOffset >= contentLength else {
+            return nil
+        }
+        let bodyEnd = bodyOffset + contentLength
+        let bodyData = accumulated.subdata(in: bodyOffset..<bodyEnd)
+        let remaining = accumulated.count > bodyEnd ? accumulated.subdata(in: bodyEnd..<accumulated.count) : Data()
+        return (headerStr, bodyData, remaining)
     }
 
     private func parseContentLength(from headerStr: String) -> Int {
@@ -86,21 +158,40 @@ final class LocalHTTPServer {
         return 0
     }
 
-    private func dispatchRequest(headerString: String, body: Data, connection: NWConnection) {
+    private func wantsClose(from lines: [String]) -> Bool {
+        for line in lines.dropFirst() {
+            let lower = line.lowercased()
+            if lower.hasPrefix("connection:") {
+                return lower.contains("close")
+            }
+        }
+        return false
+    }
+
+    private func dispatchRequest(
+        headerString: String,
+        body: Data,
+        trailingBuffer: Data,
+        connection: NWConnection
+    ) {
         let lines = headerString.components(separatedBy: "\r\n")
+        let shouldClose = wantsClose(from: lines)
+
         guard let requestLine = lines.first else {
-            sendResponse(status: "400 Bad Request", contentType: "text/plain", body: Data(), headOnly: false, connection: connection)
+            sendResponse(status: "400 Bad Request", contentType: "text/plain", body: Data(), headOnly: false, keepAlive: false, trailingBuffer: Data(), connection: connection)
             return
         }
         let parts = requestLine.split(separator: " ")
         guard parts.count >= 2 else {
-            sendResponse(status: "400 Bad Request", contentType: "text/plain", body: Data(), headOnly: false, connection: connection)
+            sendResponse(status: "400 Bad Request", contentType: "text/plain", body: Data(), headOnly: false, keepAlive: false, trailingBuffer: Data(), connection: connection)
             return
         }
 
         let method = String(parts[0]).uppercased()
         let rawTarget = String(parts[1])
-        let path = rawTarget.split(separator: "?").first.map(String.init) ?? "/"
+        let components = URLComponents(string: "http://localhost" + (rawTarget.hasPrefix("/") ? rawTarget : "/\(rawTarget)"))
+        let path = components?.path ?? (rawTarget.split(separator: "?").first.map(String.init) ?? "/")
+        let queryItems = components?.queryItems ?? []
         let isHead = (method == "HEAD")
 
         var rangeHeader: String?
@@ -111,66 +202,119 @@ final class LocalHTTPServer {
             }
         }
 
+        let keepAlive = !shouldClose
+
         switch (method, path) {
         case ("GET", "/live.m3u8"), ("HEAD", "/live.m3u8"):
-            if let playlist = store.buildPlaylist(), let data = playlist.data(using: .utf8) {
-                sendResponse(status: "200 OK", contentType: "application/vnd.apple.mpegurl", body: data, headOnly: isHead, connection: connection)
-            } else {
-                sendResponse(
-                    status: "503 Service Unavailable",
-                    contentType: "text/plain",
-                    body: Data("Buffering stream".utf8),
-                    extraHeaders: ["Retry-After": "1"],
-                    headOnly: isHead,
-                    connection: connection
-                )
+            let msn = queryItems.first(where: { $0.name == "_HLS_msn" })?.value.flatMap(Int.init)
+            let part = queryItems.first(where: { $0.name == "_HLS_part" })?.value.flatMap(Int.init)
+            store.waitForPlaylist(msn: msn, part: part) { [weak self] playlist in
+                guard let self else {
+                    connection.cancel()
+                    return
+                }
+                self.queue.async {
+                    if let playlist, let data = playlist.data(using: .utf8) {
+                        self.sendResponse(
+                            status: "200 OK",
+                            contentType: "application/vnd.apple.mpegurl",
+                            body: data,
+                            headOnly: isHead,
+                            keepAlive: keepAlive,
+                            trailingBuffer: trailingBuffer,
+                            connection: connection
+                        )
+                    } else {
+                        self.sendResponse(
+                            status: "503 Service Unavailable",
+                            contentType: "text/plain",
+                            body: Data("Buffering stream".utf8),
+                            extraHeaders: ["Retry-After": "1"],
+                            headOnly: isHead,
+                            keepAlive: keepAlive,
+                            trailingBuffer: trailingBuffer,
+                            connection: connection
+                        )
+                    }
+                }
             }
 
         case ("GET", "/init.mp4"), ("HEAD", "/init.mp4"):
             if let initData = store.getInitSegment() {
-                sendDataWithOptionalRange(data: initData, contentType: "video/mp4", rangeHeader: rangeHeader, headOnly: isHead, connection: connection)
+                sendDataWithOptionalRange(data: initData, contentType: "video/mp4", rangeHeader: rangeHeader, headOnly: isHead, keepAlive: keepAlive, trailingBuffer: trailingBuffer, connection: connection)
             } else {
-                sendResponse(status: "404 Not Found", contentType: "text/plain", body: Data(), headOnly: isHead, connection: connection)
+                sendResponse(status: "404 Not Found", contentType: "text/plain", body: Data(), headOnly: isHead, keepAlive: keepAlive, trailingBuffer: trailingBuffer, connection: connection)
+            }
+
+        case ("GET", let p) where p.hasPrefix("/part_") && p.hasSuffix(".m4s"),
+             ("HEAD", let p) where p.hasPrefix("/part_") && p.hasSuffix(".m4s"):
+            if let ids = parsePartPath(p) {
+                store.waitForPart(segmentIndex: ids.msn, partIndex: ids.part) { [weak self] partData in
+                    guard let self else {
+                        connection.cancel()
+                        return
+                    }
+                    self.queue.async {
+                        if let partData {
+                            self.sendDataWithOptionalRange(data: partData, contentType: "video/iso.segment", rangeHeader: rangeHeader, headOnly: isHead, keepAlive: keepAlive, trailingBuffer: trailingBuffer, connection: connection)
+                        } else {
+                            self.sendResponse(status: "404 Not Found", contentType: "text/plain", body: Data(), headOnly: isHead, keepAlive: keepAlive, trailingBuffer: trailingBuffer, connection: connection)
+                        }
+                    }
+                }
+            } else {
+                sendResponse(status: "400 Bad Request", contentType: "text/plain", body: Data(), headOnly: isHead, keepAlive: keepAlive, trailingBuffer: trailingBuffer, connection: connection)
             }
 
         case ("GET", let p) where p.hasPrefix("/seg_") && p.hasSuffix(".m4s"),
              ("HEAD", let p) where p.hasPrefix("/seg_") && p.hasSuffix(".m4s"):
             let numStr = p.replacingOccurrences(of: "/seg_", with: "").replacingOccurrences(of: ".m4s", with: "")
             if let index = Int(numStr), let segData = store.getSegment(index: index) {
-                sendDataWithOptionalRange(data: segData, contentType: "video/iso.segment", rangeHeader: rangeHeader, headOnly: isHead, connection: connection)
+                sendDataWithOptionalRange(data: segData, contentType: "video/iso.segment", rangeHeader: rangeHeader, headOnly: isHead, keepAlive: keepAlive, trailingBuffer: trailingBuffer, connection: connection)
             } else {
-                sendResponse(status: "404 Not Found", contentType: "text/plain", body: Data(), headOnly: isHead, connection: connection)
+                sendResponse(status: "404 Not Found", contentType: "text/plain", body: Data(), headOnly: isHead, keepAlive: keepAlive, trailingBuffer: trailingBuffer, connection: connection)
             }
 
         case ("GET", "/status"), ("HEAD", "/status"):
             let snap = store.snapshot()
             let json = (try? JSONEncoder().encode(snap)) ?? Data("{}".utf8)
-            sendResponse(status: "200 OK", contentType: "application/json", body: json, headOnly: isHead, connection: connection)
+            sendResponse(status: "200 OK", contentType: "application/json", body: json, headOnly: isHead, keepAlive: keepAlive, trailingBuffer: trailingBuffer, connection: connection)
 
         case ("GET", "/config"):
             let cfg = store.currentConfig()
             let json = (try? JSONEncoder().encode(cfg)) ?? Data("{}".utf8)
-            sendResponse(status: "200 OK", contentType: "application/json", body: json, headOnly: false, connection: connection)
+            sendResponse(status: "200 OK", contentType: "application/json", body: json, headOnly: false, keepAlive: keepAlive, trailingBuffer: trailingBuffer, connection: connection)
 
         case ("POST", "/config"):
             if let decoded = try? JSONDecoder().decode(CropConfiguration.self, from: body) {
                 store.updateConfig(decoded)
-                sendResponse(status: "200 OK", contentType: "application/json", body: Data("{\"ok\":true}".utf8), headOnly: false, connection: connection)
+                sendResponse(status: "200 OK", contentType: "application/json", body: Data("{\"ok\":true}".utf8), headOnly: false, keepAlive: keepAlive, trailingBuffer: trailingBuffer, connection: connection)
             } else {
-                sendResponse(status: "400 Bad Request", contentType: "application/json", body: Data("{\"ok\":false}".utf8), headOnly: false, connection: connection)
+                sendResponse(status: "400 Bad Request", contentType: "application/json", body: Data("{\"ok\":false}".utf8), headOnly: false, keepAlive: keepAlive, trailingBuffer: trailingBuffer, connection: connection)
             }
 
         case ("POST", "/stop"):
-            sendResponse(status: "200 OK", contentType: "application/json", body: Data("{\"stopping\":true}".utf8), headOnly: false, connection: connection)
+            sendResponse(status: "200 OK", contentType: "application/json", body: Data("{\"stopping\":true}".utf8), headOnly: false, keepAlive: false, trailingBuffer: Data(), connection: connection)
             store.onStopRequested?()
 
         case ("GET", "/"):
-            let info = "CollaCast 16:9 Local HLS Server Active\nStream: /live.m3u8\nStatus: /status\n"
-            sendResponse(status: "200 OK", contentType: "text/plain; charset=utf-8", body: Data(info.utf8), headOnly: false, connection: connection)
+            let info = "CollaCast 16:9 Local LL-HLS Server Active\nStream: /live.m3u8\nStatus: /status\n"
+            sendResponse(status: "200 OK", contentType: "text/plain; charset=utf-8", body: Data(info.utf8), headOnly: false, keepAlive: keepAlive, trailingBuffer: trailingBuffer, connection: connection)
 
         default:
-            sendResponse(status: "404 Not Found", contentType: "text/plain", body: Data("Not Found".utf8), headOnly: isHead, connection: connection)
+            sendResponse(status: "404 Not Found", contentType: "text/plain", body: Data("Not Found".utf8), headOnly: isHead, keepAlive: keepAlive, trailingBuffer: trailingBuffer, connection: connection)
         }
+    }
+
+    private func parsePartPath(_ path: String) -> (msn: Int, part: Int)? {
+        let trimmed = path.replacingOccurrences(of: "/part_", with: "").replacingOccurrences(of: ".m4s", with: "")
+        let components = trimmed.split(separator: "_")
+        guard components.count == 2,
+              let msn = Int(components[0]),
+              let part = Int(components[1]) else {
+            return nil
+        }
+        return (msn, part)
     }
 
     private func sendDataWithOptionalRange(
@@ -178,6 +322,8 @@ final class LocalHTTPServer {
         contentType: String,
         rangeHeader: String?,
         headOnly: Bool,
+        keepAlive: Bool,
+        trailingBuffer: Data,
         connection: NWConnection
     ) {
         let total = data.count
@@ -187,16 +333,15 @@ final class LocalHTTPServer {
                 "Accept-Ranges": "bytes",
                 "Content-Range": "bytes \(byteRange.lowerBound)-\(byteRange.upperBound)/\(total)"
             ]
-            sendResponse(status: "206 Partial Content", contentType: contentType, body: slice, extraHeaders: headers, headOnly: headOnly, connection: connection)
+            sendResponse(status: "206 Partial Content", contentType: contentType, body: slice, extraHeaders: headers, headOnly: headOnly, keepAlive: keepAlive, trailingBuffer: trailingBuffer, connection: connection)
         } else {
-            sendResponse(status: "200 OK", contentType: contentType, body: data, extraHeaders: ["Accept-Ranges": "bytes"], headOnly: headOnly, connection: connection)
+            sendResponse(status: "200 OK", contentType: contentType, body: data, extraHeaders: ["Accept-Ranges": "bytes"], headOnly: headOnly, keepAlive: keepAlive, trailingBuffer: trailingBuffer, connection: connection)
         }
     }
 
     private func parseByteRange(_ header: String, totalSize: Int) -> ClosedRange<Int>? {
         guard totalSize > 0 else { return nil }
         let clean = header.lowercased().replacingOccurrences(of: "bytes=", with: "").trimmingCharacters(in: .whitespaces)
-        // Handle single byte range; multi-range requests fall back to 200 OK.
         guard !clean.contains(",") else { return nil }
         let bounds = clean.split(separator: "-", omittingEmptySubsequences: false).map(String.init)
         guard bounds.count == 2 else { return nil }
@@ -224,6 +369,8 @@ final class LocalHTTPServer {
         body: Data,
         extraHeaders: [String: String] = [:],
         headOnly: Bool,
+        keepAlive: Bool,
+        trailingBuffer: Data,
         connection: NWConnection
     ) {
         var headerLines = [
@@ -231,8 +378,11 @@ final class LocalHTTPServer {
             "Content-Type: \(contentType)",
             "Content-Length: \(body.count)",
             "Cache-Control: no-cache, no-store, must-revalidate",
-            "Connection: close"
+            "Connection: \(keepAlive ? "keep-alive" : "close")"
         ]
+        if keepAlive {
+            headerLines.append("Keep-Alive: timeout=15, max=200")
+        }
         for (k, v) in extraHeaders {
             headerLines.append("\(k): \(v)")
         }
@@ -242,8 +392,12 @@ final class LocalHTTPServer {
             packet.append(body)
         }
 
-        connection.send(content: packet, completion: .contentProcessed { _ in
-            connection.cancel()
+        connection.send(content: packet, completion: .contentProcessed { [weak self] error in
+            if let self, keepAlive, error == nil {
+                self.receiveHTTPRequest(on: connection, buffer: trailingBuffer)
+            } else {
+                connection.cancel()
+            }
         })
     }
 }

@@ -3,6 +3,7 @@ import SwiftUI
 struct ContentView: View {
     @EnvironmentObject private var controller: AirPlayCastController
     @State private var showFullCalibrationGuide = false
+    @State private var showAdvancedOptions = false
     @State private var showLatencyProbeInPreview = false
     @State private var probeNow = Date()
 
@@ -12,11 +13,10 @@ struct ContentView: View {
         NavigationStack {
             ScrollView {
                 VStack(spacing: 18) {
-                    headerBanner
-                    quickThreeStepsCard
+                    statusBanner
+                    classroomLaunchCard
                     livePreviewCard
-                    calibrationControlsCard
-                    privacyAndDiagnosticsCard
+                    advancedDrawer
                 }
                 .padding()
             }
@@ -27,7 +27,7 @@ struct ContentView: View {
                     Button {
                         showFullCalibrationGuide = true
                     } label: {
-                        Label("دليل محاذاة 16:9", systemImage: "aspectratio")
+                        Label("ضبط إطار CollaNote", systemImage: "aspectratio")
                     }
                 }
             }
@@ -43,14 +43,14 @@ struct ContentView: View {
         .environment(\.layoutDirection, .rightToLeft)
     }
 
-    private var headerBanner: some View {
+    private var statusBanner: some View {
         HStack(spacing: 14) {
-            Image(systemName: controller.isAirPlayActive ? "airplayvideo.circle.fill" : "rectangle.inset.filled.and.person.filled")
+            Image(systemName: statusIcon)
                 .font(.system(size: 36))
-                .foregroundStyle(controller.isAirPlayActive ? .green : .blue)
+                .foregroundStyle(statusColor)
 
             VStack(alignment: .leading, spacing: 4) {
-                Text("عرض CollaNote الأصلي بنسبة 16:9 عبر AirPlay")
+                Text("عرض CollaNote الأصلي 16:9 عبر AirPlay")
                     .font(.headline)
                 Text(statusHeadline)
                     .font(.subheadline)
@@ -70,110 +70,132 @@ struct ContentView: View {
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
     }
 
-    private var statusHeadline: String {
+    private var statusIcon: String {
         if controller.isAirPlayActive {
-            return "البث نشط على التلفزيون عبر AirPlay — افتح CollaNote الآن واكتب بـ Apple Pencil."
+            return "airplayvideo.circle.fill"
         } else if controller.isExtensionActive {
-            return "التقاط الشاشة يعمل محليًا. اختر التلفزيون من زر AirPlay أدناه."
+            return "dot.radiowaves.left.and.right"
         } else {
-            return "جاهز — اضغط بدء الالتقاط ثم اختر التلفزيون."
+            return "rectangle.inset.filled.and.person.filled"
         }
     }
 
-    private var quickThreeStepsCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("خطوات التشغيل اليومية")
-                .font(.title3.bold())
+    private var statusColor: Color {
+        if controller.isAirPlayActive { return .green }
+        if controller.isExtensionActive { return .orange }
+        return .blue
+    }
 
+    private var statusHeadline: String {
+        if controller.isAirPlayActive {
+            return "متصل بالتلفزيون بنسبة 16:9 — افتح CollaNote الآن واكتب بـ Apple Pencil."
+        } else if controller.isExtensionActive {
+            return "الالتقاط يعمل الآن. اضغط زر التلفزيون أدناه واختر شاشة الفصل."
+        } else {
+            return "اضغط بدء الالتقاط ثم اختر التلفزيون — الباقي مضبوط تلقائيًا بأسرع استجابة."
+        }
+    }
+
+    private var classroomLaunchCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 16) {
-                stepActionBox(
+                launchActionBox(
                     number: "1",
-                    title: "بدء التقاط الشاشة",
+                    title: "بدء الالتقاط",
                     subtitle: "اختر CollaCast 16:9 Broadcast"
                 ) {
                     BroadcastPickerButton()
-                        .frame(width: 56, height: 56)
-                        .background(Color.blue, in: Circle())
+                        .frame(width: 60, height: 60)
+                        .background(controller.isExtensionActive ? Color.green : Color.blue, in: Circle())
                 }
 
-                stepActionBox(
+                launchActionBox(
                     number: "2",
-                    title: "اختيار التلفزيون (AirPlay)",
-                    subtitle: "يبث 16:9 بالخلفية عند فتح CollaNote"
+                    title: "اختيار التلفزيون",
+                    subtitle: "اختر شاشة الفصل عبر AirPlay"
                 ) {
                     AirPlayRoutePickerButton()
-                        .frame(width: 56, height: 56)
+                        .frame(width: 60, height: 60)
                         .background(controller.isAirPlayActive ? Color.green : Color.indigo, in: Circle())
                 }
-
-                stepActionBox(
-                    number: "3",
-                    title: "افتح CollaNote بنسبة 16:9",
-                    subtitle: "استخدم Windowed Apps لمطابقة الإطار"
-                ) {
-                    Button {
-                        showFullCalibrationGuide = true
-                    } label: {
-                        Image(systemName: "rectangle.arrowtriangle.2.outward")
-                            .font(.title2)
-                            .foregroundColor(.white)
-                            .frame(width: 56, height: 56)
-                            .background(Color.teal, in: Circle())
-                    }
-                }
             }
+
+            HStack(spacing: 10) {
+                Image(systemName: "pencil.and.outline")
+                    .foregroundStyle(.teal)
+                Text("3. افتح CollaNote واكتب بالقلم (بأعلى الشاشة ضمن Windowed Apps لتظهر نافذته كاملة 16:9).")
+                    .font(.subheadline)
+                Spacer()
+                Button("دليل الإطار") {
+                    showFullCalibrationGuide = true
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+            }
+            .padding(12)
+            .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
         }
         .padding()
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
     }
 
-    private func stepActionBox<ActionView: View>(
+    private func launchActionBox<ActionView: View>(
         number: String,
         title: String,
         subtitle: String,
         @ViewBuilder action: () -> ActionView
     ) -> some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 8) {
             Text("الخطوة \(number)")
                 .font(.caption.bold())
                 .foregroundStyle(.secondary)
             action()
             Text(title)
-                .font(.subheadline.bold())
-                .multilineTextAlignment(.center)
+                .font(.headline)
             Text(subtitle)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity)
-        .padding(12)
-        .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+        .padding(14)
+        .background(Color(.tertiarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
     }
 
     private var livePreviewCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text("معاينة الإطار الناتج (16:9 حقيقي)")
+                Text("ما يظهر على التلفزيون (16:9)")
                     .font(.headline)
                 Spacer()
-                Toggle("مؤقت قياس التأخير", isOn: $showLatencyProbeInPreview)
-                    .toggleStyle(.button)
+                if controller.isExtensionActive {
+                    Button("إعادة ربط") {
+                        controller.reconnectPlayer()
+                    }
+                    .buttonStyle(.bordered)
                     .font(.caption)
-                Button("إعادة ربط") {
-                    controller.reconnectPlayer()
                 }
-                .buttonStyle(.bordered)
-                .font(.caption)
             }
 
             ZStack(alignment: .topTrailing) {
                 AirPlayPlayerPreview(player: controller.player)
                     .aspectRatio(16.0 / 9.0, contentMode: .fit)
                     .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .overlay {
+                        if !controller.isExtensionActive {
+                            VStack(spacing: 8) {
+                                Image(systemName: "tv")
+                                    .font(.largeTitle)
+                                    .foregroundStyle(.secondary)
+                                Text("ستظهر هنا معاينة الشاشة عند بدء الالتقاط")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
                     .overlay(
                         RoundedRectangle(cornerRadius: 12)
-                            .stroke(controller.isAirPlayActive ? Color.green : Color.secondary.opacity(0.3), lineWidth: 2)
+                            .stroke(controller.isAirPlayActive ? Color.green : Color.secondary.opacity(0.25), lineWidth: 2)
                     )
 
                 if showLatencyProbeInPreview {
@@ -186,132 +208,87 @@ struct ContentView: View {
                 }
             }
 
-            if let url = controller.streamURLString {
-                Text("رابط HLS المحلي على الشبكة: \(url)")
-                    .font(.caption.monospaced())
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-            }
-        }
-        .padding()
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
-    }
-
-    private var calibrationControlsCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("معايرة قص 16:9 وزمن التأخير (دون تمديد أو قص المحتوى)")
-                .font(.headline)
-
-            HStack(spacing: 10) {
-                Button("أعلى الشاشة (الموصى به لـ CollaNote)") {
-                    controller.applyPresetTopBand()
-                }
-                .buttonStyle(.bordered)
-
-                Button("المنتصف 16:9") {
-                    controller.applyPresetCenterBand()
-                }
-                .buttonStyle(.bordered)
-
-                Button("أسفل الشاشة 16:9") {
-                    controller.applyPresetBottomBand()
-                }
-                .buttonStyle(.bordered)
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text("الموضع العمودي لإطار 16:9: \(Int(controller.config.normalizedY * 100))%")
-                    .font(.subheadline)
-                Slider(value: $controller.config.normalizedY, in: 0.0...1.0)
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                Text("عرض نافذة CollaNote على الشاشة: \(Int(controller.config.normalizedWidth * 100))%")
-                    .font(.subheadline)
-                Slider(value: $controller.config.normalizedWidth, in: 0.5...1.0)
-            }
-
-            Picker("الدقة المستهدفة", selection: $controller.config.resolutionPreset) {
-                Text("1080p (1920×1080) — أوضح للكتابة").tag(CropConfiguration.ResolutionPreset.p1080)
-                Text("720p (1280×720) — أخف للشبكة").tag(CropConfiguration.ResolutionPreset.p720)
-            }
-            .pickerStyle(.segmented)
-
-            Picker("نمط زمن التأخير", selection: $controller.selectedProfile) {
-                ForEach(AirPlayCastController.LatencyProfile.allCases) { profile in
-                    Text(profile.label).tag(profile)
-                }
-            }
-            .pickerStyle(.segmented)
-        }
-        .padding()
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
-    }
-
-    private var privacyAndDiagnosticsCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("حماية الخصوصية والتشخيص المحلي (صفر خوادم خارجية)")
-                .font(.headline)
-
-            Picker("إيقاف الالتقاط تلقائيًا بعد", selection: $controller.autoStopMinutes) {
-                Text("إيقاف يدوي فقط").tag(0)
-                Text("45 دقيقة").tag(45)
-                Text("60 دقيقة").tag(60)
-                Text("90 دقيقة").tag(90)
-                Text("120 دقيقة").tag(120)
-            }
-            .pickerStyle(.segmented)
-
-            if let remaining = controller.remainingAutoStopSeconds {
-                Text("الإيقاف التلقائي بعد: \(remaining / 60) د \(remaining % 60) ث")
-                    .font(.caption.monospaced())
-                    .foregroundStyle(.orange)
-            }
-
-            if let snap = controller.status {
-                Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
-                    GridRow {
-                        Text("IP الآيباد المحلي:")
-                            .foregroundStyle(.secondary)
-                        Text(snap.lanIPv4 ?? "غير متصل بـ Wi-Fi")
-                            .font(.body.monospaced())
-                    }
-                    GridRow {
-                        Text("المصدر -> الإخراج:")
-                            .foregroundStyle(.secondary)
-                        Text("\(snap.inputWidth)×\(snap.inputHeight) -> \(snap.outputWidth)×\(snap.outputHeight)")
-                            .font(.body.monospaced())
-                    }
-                    GridRow {
-                        Text("نطاق القص 16:9:")
-                            .foregroundStyle(.secondary)
-                        Text(snap.cropRectDescription)
-                            .font(.body.monospaced())
-                    }
-                    GridRow {
-                        Text("المقاطع / الإطارات / إعادة الربط:")
-                            .foregroundStyle(.secondary)
-                        Text("مقاطع: \(snap.segmentsGenerated) | معالج: \(snap.framesProcessed) | متجاوز: \(snap.framesDropped) | ربط: \(controller.reconnectCount)")
-                            .font(.body.monospaced())
-                    }
-                    GridRow {
-                        Text("مدة المقطع الأخير:")
-                            .foregroundStyle(.secondary)
-                        Text(String(format: "%.2f ثانية", snap.lastSegmentDuration))
-                            .font(.body.monospaced())
-                    }
-                }
-            } else {
-                Text("لم يبدأ الالتقاط بعد. جميع البيانات تُعالج محليًا داخل الآيباد فقط.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
-
             if let err = controller.errorMessage {
                 Text(err)
                     .font(.caption)
                     .foregroundStyle(.red)
             }
+        }
+        .padding()
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private var advancedDrawer: some View {
+        DisclosureGroup("خيارات متقدمة وضبط دقيق (اختياري)", isExpanded: $showAdvancedOptions) {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 10) {
+                    Button("أعلى الشاشة (الموصى به)") {
+                        controller.applyPresetTopBand()
+                    }
+                    .buttonStyle(.bordered)
+
+                    Button("المنتصف") {
+                        controller.applyPresetCenterBand()
+                    }
+                    .buttonStyle(.bordered)
+
+                    Button("الأسفل") {
+                        controller.applyPresetBottomBand()
+                    }
+                    .buttonStyle(.bordered)
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("الموضع العمودي: \(Int(controller.config.normalizedY * 100))%")
+                        .font(.caption)
+                    Slider(value: $controller.config.normalizedY, in: 0.0...1.0)
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("عرض نافذة القص: \(Int(controller.config.normalizedWidth * 100))%")
+                        .font(.caption)
+                    Slider(value: $controller.config.normalizedWidth, in: 0.5...1.0)
+                }
+
+                Picker("الدقة", selection: $controller.config.resolutionPreset) {
+                    Text("1080p أوضح للكتابة").tag(CropConfiguration.ResolutionPreset.p1080)
+                    Text("720p أخف لشبكة مزدحمة").tag(CropConfiguration.ResolutionPreset.p720)
+                }
+                .pickerStyle(.segmented)
+
+                Picker("نمط البث", selection: $controller.selectedProfile) {
+                    ForEach(AirPlayCastController.LatencyProfile.allCases) { profile in
+                        Text(profile.label).tag(profile)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                Picker("إيقاف تلقائي للخصوصية", selection: $controller.autoStopMinutes) {
+                    Text("يدوي").tag(0)
+                    Text("60 د").tag(60)
+                    Text("90 د").tag(90)
+                    Text("120 د").tag(120)
+                }
+                .pickerStyle(.segmented)
+
+                Toggle("إظهار ساعة قياس التأخير في المعاينة", isOn: $showLatencyProbeInPreview)
+                    .font(.caption)
+
+                if let snap = controller.status {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("IP: \(snap.lanIPv4 ?? "-") | الإخراج: \(snap.outputWidth)×\(snap.outputHeight) | أجزاء: \(snap.partsGenerated) | مقاطع: \(snap.segmentsGenerated) | إعادة ربط: \(controller.reconnectCount)")
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                        if let url = controller.streamURLString {
+                            Text(url)
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.secondary)
+                                .textSelection(.enabled)
+                        }
+                    }
+                }
+            }
+            .padding(.top, 10)
         }
         .padding()
         .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))

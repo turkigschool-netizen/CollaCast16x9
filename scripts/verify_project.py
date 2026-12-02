@@ -32,6 +32,7 @@ def verify_structure():
         "CollaCastBroadcast/HLSMemoryStore.swift",
         "CollaCastBroadcast/LocalHTTPServer.swift",
         "CollaCastBroadcast/CollaCastBroadcast.entitlements",
+        "CollaCast16x9Tests/CollaCastRuntimeTests.swift",
     ]
     for rel in required:
         p = ROOT / rel
@@ -66,7 +67,11 @@ def verify_extension_safety_and_imports():
     assert_true("sessionBaseHostTime" in enc, "HLSSegmentEncoder.swift must normalize PTS relative to .zero")
     pipe = (ROOT / "CollaCastBroadcast/PixelCropPipeline.swift").read_text(encoding="utf-8")
     assert_true("kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange" in pipe, "PixelCropPipeline must use memory-efficient 420v buffers")
-    print("[PASS] Extension API safety, Swift imports, 420v memory pooling, and PTS normalization verified.")
+    store = (ROOT / "CollaCastBroadcast/HLSMemoryStore.swift").read_text(encoding="utf-8")
+    assert_true("CAN-BLOCK-RELOAD=YES" in store and "#EXT-X-PART:" in store, "HLSMemoryStore must emit LL-HLS partial tags and CAN-BLOCK-RELOAD=YES")
+    srv = (ROOT / "CollaCastBroadcast/LocalHTTPServer.swift").read_text(encoding="utf-8")
+    assert_true("_HLS_msn" in srv and "keep-alive" in srv, "LocalHTTPServer must support _HLS_msn blocking reload and HTTP/1.1 keep-alive")
+    print("[PASS] Extension API safety, Swift imports, 420v memory pooling, LL-HLS & keep-alive verified.")
 
 def verify_crop_math():
     ipads = [

@@ -133,7 +133,8 @@ final class HLSSegmentEncoder: NSObject, AVAssetWriterDelegate {
                 AVVideoMaxKeyFrameIntervalKey: keyFrameCount,
                 AVVideoMaxKeyFrameIntervalDurationKey: config.segmentDurationSeconds,
                 AVVideoExpectedSourceFrameRateKey: config.targetFPS,
-                AVVideoProfileLevelKey: AVVideoProfileLevelH264MainAutoLevel,
+                AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
+                AVVideoH264EntropyModeKey: AVVideoH264EntropyModeCABAC,
                 AVVideoAllowFrameReorderingKey: false
             ]
         ]
@@ -254,7 +255,7 @@ final class HLSSegmentEncoder: NSObject, AVAssetWriterDelegate {
             return
         }
 
-        let desiredTotalSamples = Int64(relSeconds * audioSampleRate) + 1024
+        let desiredTotalSamples = max(1024, Int64((relSeconds + 0.015) * audioSampleRate))
 
         var iterations = 0
         while (desiredTotalSamples - totalAudioSamplesSent) >= 1024,
@@ -316,7 +317,7 @@ final class HLSSegmentEncoder: NSObject, AVAssetWriterDelegate {
             let videoTrackDur = segmentReport?.trackReports
                 .first(where: { $0.mediaType == .video })?
                 .duration.seconds ?? activeConfig.segmentDurationSeconds
-            store.appendSeparableSegment(segmentData, duration: videoTrackDur)
+            store.appendPartChunk(segmentData, duration: videoTrackDur)
         @unknown default:
             break
         }

@@ -3,18 +3,15 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>CollaCast 16:9 — تثبيت وتشغيل على الآيباد</title>
+  <title>CollaCast 16:9 — تثبيت على الآيباد</title>
   <style>
     :root {
       --bg: #0b1120;
       --card: #111a2e;
       --border: #1e293b;
       --accent: #22d3ee;
-      --accent-dark: #0284c7;
       --text: #f1f5f9;
       --muted: #94a3b8;
-      --ok: #34d399;
-      --warn: #fbbf24;
     }
     * { box-sizing: border-box; }
     body {
@@ -22,85 +19,63 @@
       font-family: -apple-system, BlinkMacSystemFont, "SF Pro Arabic", "Segoe UI", Tahoma, sans-serif;
       background: radial-gradient(circle at top right, #172554, var(--bg) 55%);
       color: var(--text);
-      line-height: 1.65;
+      line-height: 1.7;
       padding: 24px 16px 48px;
     }
-    .wrap { max-width: 820px; margin: 0 auto; }
+    .wrap { max-width: 720px; margin: 0 auto; }
     .hero {
       display: flex;
       align-items: center;
-      gap: 18px;
+      gap: 16px;
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: 20px;
-      padding: 22px;
-      margin-bottom: 18px;
+      padding: 20px;
+      margin-bottom: 16px;
     }
     .hero img {
-      width: 76px;
-      height: 76px;
-      border-radius: 18px;
+      width: 72px;
+      height: 72px;
+      border-radius: 16px;
       border: 1px solid var(--border);
       flex-shrink: 0;
     }
-    h1 { margin: 0 0 6px; font-size: 1.55rem; }
-    .sub { margin: 0; color: var(--muted); font-size: 0.96rem; }
+    h1 { margin: 0 0 4px; font-size: 1.5rem; }
+    .sub { margin: 0; color: var(--muted); font-size: 0.95rem; }
     .card {
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: 18px;
       padding: 20px;
-      margin-bottom: 16px;
+      margin-bottom: 14px;
     }
-    .card h2 { margin: 0 0 12px; font-size: 1.15rem; color: var(--accent); }
-    .btns { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 12px; }
+    .card h2 { margin: 0 0 10px; font-size: 1.1rem; color: var(--accent); }
+    .btns { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
     .btn {
       display: inline-flex;
       align-items: center;
       justify-content: center;
-      padding: 12px 18px;
+      padding: 13px 20px;
       border-radius: 12px;
       text-decoration: none;
       font-weight: 700;
-      font-size: 0.95rem;
+      font-size: 0.96rem;
       border: 1px solid transparent;
     }
     .btn-primary { background: linear-gradient(135deg, #06b6d4, #2563eb); color: #fff; }
     .btn-secondary { background: #1e293b; color: var(--text); border-color: #334155; }
     .meta {
-      margin-top: 14px;
-      padding: 12px;
-      border-radius: 12px;
+      margin-top: 12px;
+      padding: 10px 12px;
+      border-radius: 10px;
       background: #0b1222;
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 0.82rem;
+      font-size: 0.8rem;
       color: var(--muted);
       word-break: break-all;
     }
-    ol, ul { margin: 0; padding-right: 20px; }
+    ol { margin: 0; padding-right: 20px; }
     li { margin-bottom: 8px; }
-    .badge {
-      display: inline-block;
-      padding: 2px 9px;
-      border-radius: 999px;
-      font-size: 0.78rem;
-      font-weight: 700;
-      background: rgba(52, 211, 153, 0.14);
-      color: var(--ok);
-      margin-left: 6px;
-    }
-    .warn-box {
-      border-color: rgba(251, 191, 36, 0.35);
-      background: rgba(251, 191, 36, 0.06);
-    }
-    .warn-box h2 { color: var(--warn); }
-    code {
-      background: #0b1222;
-      padding: 2px 6px;
-      border-radius: 6px;
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 0.88em;
-    }
   </style>
 </head>
 <body>
@@ -109,46 +84,27 @@
       <img src="./icon.png" alt="CollaCast 16:9">
       <div>
         <h1>CollaCast 16:9</h1>
-        <p class="sub">وسيط عرض تطبيق <strong>CollaNote الأصلي</strong> بنسبة <strong>16:9</strong> على التلفزيون عبر AirPlay — مجاني، محلي بالكامل، وبدون تعديل التلفزيون.</p>
+        <p class="sub">تشغيل <strong>CollaNote الأصلي</strong> على شاشة التلفزيون بنسبة <strong>16:9</strong> عبر AirPlay — مجاني ومحلي 100%.</p>
       </div>
     </section>
 
     <section class="card">
-      <h2>1. التثبيت المباشر على الآيباد (بدون Mac وبدون حساب مطور مدفوع)</h2>
-      <p>أبسط طريقة مجانية مع تجديد تلقائي لاسلكيًا كل 7 أيام دون الحاجة للابتوب بعد الإعداد الأول هي <strong>SideStore</strong> (أو عبر <strong>Sideloadly</strong> من Windows 11).</p>
+      <h2>التثبيت على الآيباد (بدون Mac وبدون اشتراك مدفوع)</h2>
+      <p>التثبيت عبر <strong>SideStore</strong> يتيح لك تثبيت التطبيق على الآيباد وتجديده لاسلكيًا كل 7 أيام دون الحاجة للابتوب داخل الفصل.</p>
       <div class="btns">
-        <a id="sidestoreBtn" class="btn btn-primary" href="#">إضافة المصدر في SideStore (ضغطة واحدة)</a>
-        <a id="ipaBtn" class="btn btn-secondary" href="#">تحميل ملف IPA مباشرة</a>
-        <a id="altstoreBtn" class="btn btn-secondary" href="#">إضافة المصدر في AltStore</a>
+        <a id="sidestoreBtn" class="btn btn-primary" href="#">تثبيت عبر SideStore (ضغطة واحدة)</a>
+        <a id="ipaBtn" class="btn btn-secondary" href="#">تحميل ملف IPA مباشر</a>
       </div>
-      <div id="releaseMeta" class="meta">جارٍ قراءة بيانات أحدث إصدار مبني عبر Xcode...</div>
+      <div id="releaseMeta" class="meta">جارٍ قراءة أحدث نسخة...</div>
     </section>
 
     <section class="card">
-      <h2>2. خطوات التثبيت الأولية من Windows 11 (مرة واحدة)</h2>
+      <h2>التشغيل في 3 خطوات</h2>
       <ol>
-        <li>فعّل <strong>Developer Mode</strong> على الآيباد: <code>Settings &gt; Privacy &amp; Security &gt; Developer Mode</code> ثم أعد تشغيل الآيباد.</li>
-        <li>ثبّت <strong>SideStore</strong> على الآيباد من Windows 11 باستخدام حساب Apple ID مجاني (اتبع دليل SideStore الرسمي لتفعيل LocalDevVPN حتى يتجدد التوقيع ذاتيًا على الآيباد كل 7 أيام دون كمبيوتر).</li>
-        <li>من الآيباد، افتح هذه الصفحة في Safari واضغط <strong>إضافة المصدر في SideStore</strong> ثم ثبّت <strong>CollaCast 16:9</strong>.</li>
+        <li>افتح <strong>CollaCast 16:9</strong> واضغط <strong>بدء الالتقاط</strong> ثم اختر <code>CollaCast 16:9 Broadcast</code>.</li>
+        <li>اضغط <strong>اختيار التلفزيون</strong> واختر شاشة الفصل عبر AirPlay.</li>
+        <li>انتقل إلى <strong>CollaNote</strong> واكتب بالقلم (ضع نافذته في أعلى الشاشة عبر Windowed Apps لعرض كامل 16:9).</li>
       </ol>
-    </section>
-
-    <section class="card">
-      <h2>3. التشغيل اليومي في الفصل (3 خطوات)</h2>
-      <ol>
-        <li>فعّل <strong>Windowed Apps</strong> (أو Stage Manager) على الآيباد، وضع نافذة <strong>CollaNote</strong> بنسبة 16:9 في أعلى الشاشة باستخدام <strong>دليل محاذاة 16:9</strong> داخل التطبيق.</li>
-        <li>افتح <strong>CollaCast 16:9</strong> واضغط زر <strong>بدء الالتقاط</strong> ثم اختر <code>CollaCast 16:9 Broadcast</code>.</li>
-        <li>اضغط زر <strong>AirPlay</strong> واختر تلفزيون الفصل، ثم انتقل إلى <strong>CollaNote</strong> واكتب بـ Apple Pencil.</li>
-      </ol>
-    </section>
-
-    <section class="card warn-box">
-      <h2>القيود الواقعية والخصوصية</h2>
-      <ul>
-        <li><span class="badge">خصوصية 100%</span> لا يغادر أي محتوى أو صورة الآيباد إلى الإنترنت؛ البث يتم محليًا عبر Wi-Fi فقط بين الآيباد والتلفزيون.</li>
-        <li>يعتمد AirPlay بالخلفية على HLS محلي عبر <code>AVPlayer</code>؛ لذا يلزم دعم التلفزيون لـ AirPlay Video وعدم حظر شبكة المدرسة للاتصال المحلي بين الآيباد والتلفزيون (Client Isolation).</li>
-        <li>ملف <code>CollaCast16x9-unsigned.ipa</code> غير موقّع مسبقًا؛ يتطلب توقيعه مجانًا بحسابك الشخصي عبر SideStore أو Sideloadly عند التثبيت.</li>
-      </ul>
     </section>
   </div>
 
@@ -157,25 +113,17 @@
       const metaEl = document.getElementById("releaseMeta");
       const ipaBtn = document.getElementById("ipaBtn");
       const sideBtn = document.getElementById("sidestoreBtn");
-      const altBtn = document.getElementById("altstoreBtn");
-
       const sourceURL = new URL("./apps.json", window.location.href).href;
       sideBtn.href = "sidestore://source?url=" + encodeURIComponent(sourceURL);
-      altBtn.href = "altstore://source?url=" + encodeURIComponent(sourceURL);
-
       try {
         const res = await fetch("./release-meta.json?_=" + Date.now());
         if (!res.ok) throw new Error("HTTP " + res.status);
         const data = await res.json();
         ipaBtn.href = data.downloadURL;
         const mb = (data.size / (1024 * 1024)).toFixed(2);
-        metaEl.textContent =
-          "الإصدار: " + data.version + " (build " + data.build + ") | الحجم: " + mb + " MB\n" +
-          "التاريخ: " + data.date + "\n" +
-          "SHA-256: " + data.sha256 + "\n" +
-          "رابط المصدر: " + data.sourceURL;
+        metaEl.textContent = "الإصدار: " + data.version + " (build " + data.build + ") | الحجم: " + mb + " MB | SHA-256: " + data.sha256;
       } catch (e) {
-        metaEl.textContent = "تعذر تحميل release-meta.json تلقائيًا — تحقق من صفحة Releases على GitHub.";
+        metaEl.textContent = "يرجى التحديث بعد انتهاء البناء التلقائي.";
       }
     })();
   </script>

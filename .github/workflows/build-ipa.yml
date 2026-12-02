@@ -41,6 +41,36 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate
 
+      - name: Run automated runtime XCTest suite on iPad Simulator
+        run: |
+          SIM_UDID=$(python3 -c '
+          import json, subprocess
+          data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"]))
+          candidates = []
+          for runtime, devs in data.get("devices", {}).items():
+              if "iOS" not in runtime:
+                  continue
+              for d in devs:
+                  if d.get("isAvailable"):
+                      candidates.append((0 if "iPad" in d.get("name", "") else 1, d["name"], d["udid"]))
+          candidates.sort()
+          if not candidates:
+              raise SystemExit("No available iOS Simulator found")
+          print(f"{candidates[0][2]}")
+          ')
+          echo "Using Simulator UDID: $SIM_UDID"
+          xcrun simctl list devices available | grep "$SIM_UDID" || true
+          xcodebuild \
+            -project CollaCast16x9.xcodeproj \
+            -scheme CollaCast16x9 \
+            -configuration Debug \
+            -destination "id=${SIM_UDID}" \
+            -derivedDataPath build-sim \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            test
+
       - name: Build unsigned Release app bundle (arm64 iphoneos)
         run: |
           xcodebuild \
