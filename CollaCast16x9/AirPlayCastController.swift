@@ -1,0 +1,366 @@
+import Foundation
+import AVFoundation
+import Combine
+import UIKit
+
+@MainActor
+final class AirPlayCastController: ObservableObject {
+    enum LatencyProfile: String, CaseIterable, Identifiable {
+        case ultraLow = "low"
+        case balanced = "balanced"
+        case crisp = "crisp"
+
+        var id: String { rawValue }
+
+        var label: String {
+            switch self {
+            case .ultraLow: return "سريع (0.25s)"
+            case .balanced: return "متوازن (0.35s)"
+            case .crisp: return "فائق الوضوح (0.5s)"
+            }
+        }
+
+        var segmentDuration: Double {
+            switch self {
+            case .ultraLow: return 0.25
+            case .balanced: return 0.35
+            case .crisp: return 0.50
+            }
+        }
+
+        var bitrateBps: Int {
+            switch self {
+            case .ultraLow: return 4_200_000
+            case .balanced: return 5_000_000
+            case .crisp: return 7_000_000
+            }
+        }
+    }
+
+    @Published var config: CropConfiguration {
+        didSet {
+            saveConfig()
+            Task { await pushConfigToExtension() }
+        }
+    }
+    @Published var autoStopMinutes: Int {
+        didSet {
+            UserDefaults.standard.set(autoStopMinutes, forKey: autoStopKey)
+        }
+    }
+    @Published var status: StreamStatusSnapshot?
+    @Published var isExtensionActive = false
+    @Published var isAirPlayActive = false
+    @Published var isPlayerAttached = false
+    @Published var streamURLString: String?
+    @Published var errorMessage: String?
+    @Published var reconnectCount = 0
+    @Published var remainingAutoStopSeconds: Int?
+
+    let player = AVPlayer()
+
+    private let configDefaultsKey = "CollaCast16x9.CropConfiguration.v2"
+    private let autoStopKey = "CollaCast16x9.AutoStopMinutes.v1"
+    private var pollTimer: Timer?
+    private var kvoAirPlayToken: NSKeyValueObservation?
+    private var kvoItemStatusToken: NSKeyValueObservation?
+    private var failedEndObserver: NSObjectProtocol?
+    private var stalledObserver: NSObjectProtocol?
+    private var lastPushedConfig: CropConfiguration?
+
+    private var waitingSince: Date?
+    private var lastReconnectTime: Date = .distantPast
+    private var broadcastStartedAt: Date?
+
+    var selectedProfile: LatencyProfile {
+        get {
+            if config.segmentDurationSeconds <= 0.28 { return .ultraLow }
+            if config.segmentDurationSeconds <= 0.42 { return .balanced }
+            return .crisp
+        }
+        set {
+            config.segmentDurationSeconds = newValue.segmentDuration
+            config.bitrateBps = newValue.bitrateBps
+        }
+    }
+
+    init() {
+        if let savedData = UserDefaults.standard.data(forKey: configDefaultsKey),
+           let decoded = try? JSONDecoder().decode(CropConfiguration.self, from: savedData) {
+            self.config = decoded
+        } else {
+            self.config = .default
+        }
+
+        if UserDefaults.standard.object(forKey: autoStopKey) != nil {
+            self.autoStopMinutes = UserDefaults.standard.integer(forKey: autoStopKey)
+        } else {
+            self.autoStopMinutes = 60
+        }
+
+        configurePlayerForBackgroundAirPlay()
+        registerPlaybackObservers()
+        startPollingExtension()
+    }
+
+    deinit {
+        pollTimer?.invalidate()
+        kvoAirPlayToken?.invalidate()
+        kvoItemStatusToken?.invalidate()
+        if let failedEndObserver { NotificationCenter.default.removeObserver(failedEndObserver) }
+        if let stalledObserver { NotificationCenter.default.removeObserver(stalledObserver) }
+    }
+
+    private func configurePlayerForBackgroundAirPlay() {
+        do {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback, mode: .moviePlayback, options: [.mixWithOthers])
+            try session.setActive(true)
+        } catch {
+            errorMessage = "تنبيه AudioSession: \(error.localizedDescription)"
+        }
+
+        player.allowsExternalPlayback = true
+        player.usesExternalPlaybackWhileExternalScreenIsActive = true
+        player.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
+        player.automaticallyWaitsToMinimizeStalling = false
+        player.isMuted = true
+
+        kvoAirPlayToken = player.observe(\.isExternalPlaybackActive, options: [.initial, .new]) { [weak self] player, _ in
+            let active = player.isExternalPlaybackActive
+            Task { @MainActor [weak self] in
+                self?.isAirPlayActive = active
+            }
+        }
+    }
+
+    private func registerPlaybackObservers() {
+        failedEndObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemFailedToPlayToEndTime,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.triggerAutoReconnectIfEligible()
+            }
+        }
+
+        stalledObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemPlaybackStalled,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.triggerAutoReconnectIfEligible()
+            }
+        }
+    }
+
+    private func saveConfig() {
+        if let data = try? JSONEncoder().encode(config) {
+            UserDefaults.standard.set(data, forKey: configDefaultsKey)
+        }
+    }
+
+    private func startPollingExtension() {
+        pollTimer?.invalidate()
+        pollTimer = Timer.scheduledTimer(withTimeInterval: 0.8, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                await self?.pollOnce()
+            }
+        }
+    }
+
+    func pollOnce() async {
+        let port = CropConfiguration.defaultPort
+        guard let statusURL = URL(string: "http://127.0.0.1:\(port)/status") else { return }
+
+        var request = URLRequest(url: statusURL)
+        request.timeoutInterval = 0.6
+        request.cachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+                handleExtensionOffline()
+                return
+            }
+            let snap = try JSONDecoder().decode(StreamStatusSnapshot.self, from: data)
+            self.status = snap
+
+            if snap.isStreaming {
+                if !self.isExtensionActive {
+                    self.broadcastStartedAt = Date()
+                }
+                self.isExtensionActive = true
+                await checkPrivacyAutoStop()
+
+                if self.lastPushedConfig != self.config {
+                    await pushConfigToExtension()
+                }
+                if snap.segmentsGenerated >= 2 {
+                    attachPlayerIfNeeded(using: snap)
+                    evaluatePlaybackHealth(using: snap)
+                }
+            } else {
+                handleExtensionOffline()
+            }
+        } catch {
+            handleExtensionOffline()
+        }
+    }
+
+    private func checkPrivacyAutoStop() async {
+        guard autoStopMinutes > 0, let started = broadcastStartedAt else {
+            remainingAutoStopSeconds = nil
+            return
+        }
+        let elapsed = Int(Date().timeIntervalSince(started))
+        let totalAllowed = autoStopMinutes * 60
+        let remaining = max(0, totalAllowed - elapsed)
+        remainingAutoStopSeconds = remaining
+        if remaining == 0 {
+            await stopBroadcastFromApp()
+        }
+    }
+
+    private func evaluatePlaybackHealth(using snap: StreamStatusSnapshot) {
+        guard isPlayerAttached else { return }
+        if player.timeControlStatus == .waitingToPlayAtSpecifiedRate {
+            if waitingSince == nil {
+                waitingSince = Date()
+            } else if let since = waitingSince, Date().timeIntervalSince(since) > 3.5, snap.segmentsGenerated >= 3 {
+                triggerAutoReconnectIfEligible()
+            }
+        } else {
+            waitingSince = nil
+        }
+
+        if let expectedHost = snap.lanIPv4 {
+            let expectedPrefix = "http://\(expectedHost):\(snap.activePort)/"
+            if let current = streamURLString, !current.hasPrefix(expectedPrefix) {
+                reconnectPlayer()
+            }
+        }
+    }
+
+    private func triggerAutoReconnectIfEligible() {
+        guard isExtensionActive, Date().timeIntervalSince(lastReconnectTime) >= 3.0 else {
+            return
+        }
+        lastReconnectTime = Date()
+        waitingSince = nil
+        reconnectCount += 1
+        reconnectPlayer()
+    }
+
+    private func handleExtensionOffline() {
+        isExtensionActive = false
+        broadcastStartedAt = nil
+        remainingAutoStopSeconds = nil
+        lastPushedConfig = nil
+        waitingSince = nil
+        if isPlayerAttached {
+            detachPlayer()
+        }
+    }
+
+    func pushConfigToExtension() async {
+        let port = CropConfiguration.defaultPort
+        guard let url = URL(string: "http://127.0.0.1:\(port)/config") else { return }
+        guard let body = try? JSONEncoder().encode(config) else { return }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.httpBody = body
+        request.timeoutInterval = 0.8
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+
+        do {
+            let (_, response) = try await URLSession.shared.data(for: request)
+            if let http = response as? HTTPURLResponse, http.statusCode == 200 {
+                lastPushedConfig = config
+                errorMessage = nil
+            }
+        } catch {
+            // Extension not started yet; config will auto-push as soon as broadcast begins.
+        }
+    }
+
+    func stopBroadcastFromApp() async {
+        let port = CropConfiguration.defaultPort
+        guard let url = URL(string: "http://127.0.0.1:\(port)/stop") else { return }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 1.0
+        _ = try? await URLSession.shared.data(for: request)
+        handleExtensionOffline()
+    }
+
+    private func attachPlayerIfNeeded(using snap: StreamStatusSnapshot) {
+        let host = snap.lanIPv4 ?? NetworkInterfaceHelper.currentWiFiIPv4Address() ?? "127.0.0.1"
+        let targetString = "http://\(host):\(snap.activePort)/live.m3u8"
+        guard !isPlayerAttached || streamURLString != targetString else {
+            if player.timeControlStatus == .paused {
+                player.play()
+            }
+            return
+        }
+
+        guard let url = URL(string: targetString) else { return }
+        streamURLString = targetString
+
+        let item = AVPlayerItem(url: url)
+        item.preferredForwardBufferDuration = max(0.2, config.segmentDurationSeconds)
+        item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
+
+        kvoItemStatusToken?.invalidate()
+        kvoItemStatusToken = item.observe(\.status, options: [.new]) { [weak self] item, _ in
+            if item.status == .failed {
+                Task { @MainActor [weak self] in
+                    self?.errorMessage = item.error?.localizedDescription ?? "انقطع البث المحلي"
+                    self?.triggerAutoReconnectIfEligible()
+                }
+            }
+        }
+
+        player.replaceCurrentItem(with: item)
+        player.play()
+        isPlayerAttached = true
+        errorMessage = nil
+    }
+
+    func reconnectPlayer() {
+        detachPlayer()
+        if let snap = status, snap.isStreaming, snap.segmentsGenerated >= 2 {
+            attachPlayerIfNeeded(using: snap)
+        }
+    }
+
+    private func detachPlayer() {
+        kvoItemStatusToken?.invalidate()
+        kvoItemStatusToken = nil
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        isPlayerAttached = false
+        streamURLString = nil
+    }
+
+    func applyPresetTopBand() {
+        config.normalizedX = 0.0
+        config.normalizedWidth = 1.0
+        config.normalizedY = 0.035
+    }
+
+    func applyPresetCenterBand() {
+        config.normalizedX = 0.0
+        config.normalizedWidth = 1.0
+        config.normalizedY = 0.5
+    }
+
+    func applyPresetBottomBand() {
+        config.normalizedX = 0.0
+        config.normalizedWidth = 1.0
+        config.normalizedY = 0.96
+    }
+}

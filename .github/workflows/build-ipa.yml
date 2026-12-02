@@ -1,0 +1,151 @@
+name: Build, Verify, Release & Deploy Pages
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "collacast-build-pages"
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: macos-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      build_num: ${{ steps.meta.outputs.build_num }}
+      tag_name: ${{ steps.meta.outputs.tag_name }}
+      ipa_size: ${{ steps.package.outputs.size }}
+      ipa_sha256: ${{ steps.package.outputs.sha256 }}
+      release_date: ${{ steps.meta.outputs.release_date }}
+      download_url: ${{ steps.release.outputs.download_url }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Print Xcode environment
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build unsigned Release app bundle (arm64 iphoneos)
+        run: |
+          xcodebuild \
+            -project CollaCast16x9.xcodeproj \
+            -scheme CollaCast16x9 \
+            -configuration Release \
+            -sdk iphoneos \
+            ARCHS=arm64 \
+            ONLY_ACTIVE_ARCH=NO \
+            -derivedDataPath build \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+
+      - name: Verify built app and embedded ReplayKit Broadcast Extension
+        run: |
+          APP="build/Build/Products/Release-iphoneos/CollaCast16x9.app"
+          APPEX="$APP/PlugIns/CollaCastBroadcast.appex"
+          test -f "$APP/CollaCast16x9"
+          test -f "$APPEX/CollaCastBroadcast"
+          file "$APP/CollaCast16x9"
+          file "$APPEX/CollaCastBroadcast"
+          plutil -lint "$APP/Info.plist"
+          plutil -lint "$APPEX/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :UIBackgroundModes:0" "$APP/Info.plist" | grep -qx "audio"
+          /usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionPointIdentifier" "$APPEX/Info.plist" | grep -qx "com.apple.broadcast-services-upload"
+          /usr/libexec/PlistBuddy -c "Print :NSExtension:RPBroadcastProcessMode" "$APPEX/Info.plist" | grep -qx "RPBroadcastProcessModeSampleBuffer"
+
+      - name: Package & verify unsigned IPA
+        id: package
+        run: |
+          rm -rf Payload CollaCast16x9-unsigned.ipa
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-iphoneos/CollaCast16x9.app Payload/
+          zip -qry CollaCast16x9-unsigned.ipa Payload
+          unzip -l CollaCast16x9-unsigned.ipa | grep -E "CollaCast16x9\.app/CollaCast16x9$|CollaCastBroadcast\.appex/CollaCastBroadcast$"
+          SIZE=$(stat -f%z CollaCast16x9-unsigned.ipa)
+          SHA256=$(shasum -a 256 CollaCast16x9-unsigned.ipa | awk '{print $1}')
+          echo "size=$SIZE" >> "$GITHUB_OUTPUT"
+          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
+          echo "IPA Size: $SIZE bytes | SHA256: $SHA256"
+
+      - name: Compute release metadata
+        id: meta
+        run: |
+          VER="1.0.0"
+          BUILD="${{ github.run_number }}"
+          TAG="v${VER}-build.${BUILD}"
+          DATE=$(date -u +"%Y-%m-%dT%H:%M:%SZ")
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "build_num=$BUILD" >> "$GITHUB_OUTPUT"
+          echo "tag_name=$TAG" >> "$GITHUB_OUTPUT"
+          echo "release_date=$DATE" >> "$GITHUB_OUTPUT"
+
+      - name: Upload workflow IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CollaCast16x9-unsigned-ipa
+          path: CollaCast16x9-unsigned.ipa
+          retention-days: 90
+
+      - name: Publish GitHub Release with direct IPA download
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.meta.outputs.tag_name }}"
+          gh release create "$TAG" CollaCast16x9-unsigned.ipa \
+            --title "CollaCast 16:9 $TAG" \
+            --notes "Unsigned iPadOS IPA built cleanly via Xcode on GitHub Actions. Install freely via SideStore or Sideloadly using a free Apple ID." \
+            --latest
+          DL_URL="https://github.com/${{ github.repository }}/releases/download/${TAG}/CollaCast16x9-unsigned.ipa"
+          echo "download_url=$DL_URL" >> "$GITHUB_OUTPUT"
+
+  deploy-pages:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Generate SideStore / AltStore source (apps.json) & release metadata
+        env:
+          RELEASE_VERSION: ${{ needs.build.outputs.version }}
+          RELEASE_BUILD: ${{ needs.build.outputs.build_num }}
+          RELEASE_TAG: ${{ needs.build.outputs.tag_name }}
+          RELEASE_DATE: ${{ needs.build.outputs.release_date }}
+          RELEASE_DOWNLOAD_URL: ${{ needs.build.outputs.download_url }}
+          RELEASE_SIZE: ${{ needs.build.outputs.ipa_size }}
+          RELEASE_SHA256: ${{ needs.build.outputs.ipa_sha256 }}
+        run: python3 scripts/generate_pages_manifest.py
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: docs
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

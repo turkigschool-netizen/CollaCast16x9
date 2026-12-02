@@ -1,0 +1,72 @@
+name: CollaCast16x9
+options:
+  bundleIdPrefix: com.collacast
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+  defaultConfig: Release
+
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "2"
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    SUPPORTS_MACCATALYST: "NO"
+    ENABLE_USER_SCRIPT_SANDBOXING: "YES"
+
+targets:
+  CollaCast16x9:
+    type: application
+    platform: iOS
+    sources:
+      - path: CollaCast16x9
+      - path: Shared
+    dependencies:
+      - target: CollaCastBroadcast
+        embed: true
+    info:
+      path: CollaCast16x9/Info.plist
+      properties:
+        CFBundleDisplayName: "CollaCast 16:9"
+        LSRequiresIPhoneOS: true
+        UILaunchScreen: {}
+        UIApplicationSupportsIndirectInputEvents: true
+        UIBackgroundModes:
+          - audio
+        NSLocalNetworkUsageDescription: "Streams your calibrated 16:9 CollaNote window locally over Wi-Fi to your AirPlay TV without external servers."
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: false
+          NSAllowsLocalNetworking: true
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.collacast.app
+        CODE_SIGN_ENTITLEMENTS: CollaCast16x9/CollaCast16x9.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+
+  CollaCastBroadcast:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: CollaCastBroadcast
+      - path: Shared
+    info:
+      path: CollaCastBroadcast/Info.plist
+      properties:
+        CFBundleDisplayName: "CollaCast 16:9 Broadcast"
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.broadcast-services-upload
+          NSExtensionPrincipalClass: "$(PRODUCT_MODULE_NAME).SampleHandler"
+          RPBroadcastProcessMode: RPBroadcastProcessModeSampleBuffer
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.collacast.app.broadcast
+        CODE_SIGN_ENTITLEMENTS: CollaCastBroadcast/CollaCastBroadcast.entitlements
+        APPLICATION_EXTENSION_API_ONLY: "YES"
