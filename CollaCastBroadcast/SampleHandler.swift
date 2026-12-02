@@ -1,7 +1,11 @@
 import ReplayKit
 import CoreMedia
 
-final class SampleHandler: RPBroadcastSampleHandler {
+private struct UncheckedSampleBufferBox: @unchecked Sendable {
+    let buffer: CMSampleBuffer
+}
+
+final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable {
     private let store = HLSMemoryStore(port: CropConfiguration.defaultPort)
     private lazy var httpServer = LocalHTTPServer(port: CropConfiguration.defaultPort, store: store)
     private let cropPipeline = PixelCropPipeline()
@@ -69,11 +73,12 @@ final class SampleHandler: RPBroadcastSampleHandler {
         }
 
         let config = store.currentConfig()
+        let boxedSample = UncheckedSampleBufferBox(buffer: sampleBuffer)
         processQueue.async { [weak self] in
             guard let self else { return }
             defer { self.frameGate.signal() }
             autoreleasepool {
-                if let processed = self.cropPipeline.process(sampleBuffer: sampleBuffer, config: config) {
+                if let processed = self.cropPipeline.process(sampleBuffer: boxedSample.buffer, config: config) {
                     self.store.recordFrameStats(
                         processed: true,
                         inputW: processed.inputW,

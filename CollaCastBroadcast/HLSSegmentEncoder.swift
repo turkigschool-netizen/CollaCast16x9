@@ -115,68 +115,64 @@ final class HLSSegmentEncoder: NSObject, AVAssetWriterDelegate {
     }
 
     private func configureWriter(with config: CropConfiguration) {
-        do {
-            let w = try AVAssetWriter(contentType: .mpeg4Movie)
-            w.outputFileTypeProfile = .mpeg4AppleHLS
-            w.preferredOutputSegmentInterval = CMTime(seconds: config.segmentDurationSeconds, preferredTimescale: 600)
-            w.initialSegmentStartTime = .zero
-            w.delegate = self
+        let w = AVAssetWriter(contentType: .mpeg4Movie)
+        w.outputFileTypeProfile = .mpeg4AppleHLS
+        w.preferredOutputSegmentInterval = CMTime(seconds: config.segmentDurationSeconds, preferredTimescale: 600)
+        w.initialSegmentStartTime = .zero
+        w.delegate = self
 
-            let outW = config.resolutionPreset.width
-            let outH = config.resolutionPreset.height
-            let keyFrameCount = max(1, Int(round(Double(config.targetFPS) * config.segmentDurationSeconds)))
-            let videoSettings: [String: Any] = [
-                AVVideoCodecKey: AVVideoCodecType.h264,
-                AVVideoWidthKey: outW,
-                AVVideoHeightKey: outH,
-                AVVideoCompressionPropertiesKey: [
-                    AVVideoAverageBitRateKey: config.bitrateBps,
-                    AVVideoMaxKeyFrameIntervalKey: keyFrameCount,
-                    AVVideoMaxKeyFrameIntervalDurationKey: config.segmentDurationSeconds,
-                    AVVideoExpectedSourceFrameRateKey: config.targetFPS,
-                    AVVideoProfileLevelKey: AVVideoProfileLevelH264MainAutoLevel,
-                    AVVideoAllowFrameReorderingKey: false
-                ]
+        let outW = config.resolutionPreset.width
+        let outH = config.resolutionPreset.height
+        let keyFrameCount = max(1, Int(round(Double(config.targetFPS) * config.segmentDurationSeconds)))
+        let videoSettings: [String: Any] = [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: outW,
+            AVVideoHeightKey: outH,
+            AVVideoCompressionPropertiesKey: [
+                AVVideoAverageBitRateKey: config.bitrateBps,
+                AVVideoMaxKeyFrameIntervalKey: keyFrameCount,
+                AVVideoMaxKeyFrameIntervalDurationKey: config.segmentDurationSeconds,
+                AVVideoExpectedSourceFrameRateKey: config.targetFPS,
+                AVVideoProfileLevelKey: AVVideoProfileLevelH264MainAutoLevel,
+                AVVideoAllowFrameReorderingKey: false
             ]
+        ]
 
-            let vInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
-            vInput.expectsMediaDataInRealTime = true
+        let vInput = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
+        vInput.expectsMediaDataInRealTime = true
 
-            let adaptorAttrs: [String: Any] = [
-                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
-                kCVPixelBufferWidthKey as String: outW,
-                kCVPixelBufferHeightKey as String: outH
-            ]
-            let pixelAdaptor = AVAssetWriterInputPixelBufferAdaptor(
-                assetWriterInput: vInput,
-                sourcePixelBufferAttributes: adaptorAttrs
-            )
+        let adaptorAttrs: [String: Any] = [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            kCVPixelBufferWidthKey as String: outW,
+            kCVPixelBufferHeightKey as String: outH
+        ]
+        let pixelAdaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: vInput,
+            sourcePixelBufferAttributes: adaptorAttrs
+        )
 
-            let audioSettings: [String: Any] = [
-                AVFormatIDKey: kAudioFormatMPEG4AAC,
-                AVSampleRateKey: audioSampleRate,
-                AVNumberOfChannelsKey: 1,
-                AVEncoderBitRateKey: 32_000
-            ]
-            let aInput = AVAssetWriterInput(mediaType: .audio, outputSettings: audioSettings)
-            aInput.expectsMediaDataInRealTime = true
+        let audioSettings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVSampleRateKey: audioSampleRate,
+            AVNumberOfChannelsKey: 1,
+            AVEncoderBitRateKey: 32_000
+        ]
+        let aInput = AVAssetWriterInput(mediaType: .audio, outputSettings: audioSettings)
+        aInput.expectsMediaDataInRealTime = true
 
-            if w.canAdd(vInput) { w.add(vInput) }
-            if w.canAdd(aInput) { w.add(aInput) }
+        if w.canAdd(vInput) { w.add(vInput) }
+        if w.canAdd(aInput) { w.add(aInput) }
 
-            w.startWriting()
+        w.startWriting()
 
-            self.writer = w
-            self.videoInput = vInput
-            self.adaptor = pixelAdaptor
-            self.audioInput = aInput
-            self.sessionStarted = false
-            self.sessionBaseHostTime = .invalid
-            self.lastVideoRelPTS = .invalid
-            self.totalAudioSamplesSent = 0
-        } catch {
-            self.writer = nil
-        }
+        self.writer = w
+        self.videoInput = vInput
+        self.adaptor = pixelAdaptor
+        self.audioInput = aInput
+        self.sessionStarted = false
+        self.sessionBaseHostTime = .invalid
+        self.lastVideoRelPTS = .invalid
+        self.totalAudioSamplesSent = 0
     }
 
     private func tearDownWriter(completion: (() -> Void)? = nil) {
