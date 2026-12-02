@@ -1,0 +1,23 @@
+name: Probe Available Runners
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/probe-runners.yml'
+
+jobs:
+  probe-ubuntu:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "ubuntu ok"
+
+  probe-macos-15-intel:
+    runs-on: macos-15-intel
+    steps:
+      - run: xcodebuild -version
+
+  probe-xcode-27:
+    runs-on: xcode-27
+    steps:
+      - run: xcodebuild -version
