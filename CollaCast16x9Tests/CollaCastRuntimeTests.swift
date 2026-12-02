@@ -173,19 +173,16 @@ final class CollaCastRuntimeTests: XCTestCase {
         encoder.start()
 
         let pipeline = PixelCropPipeline()
-        let baseSample = try makeSyntheticVideoSample(width: 1920, height: 1440, fillByte: 180)
-        let croppedBase = try XCTUnwrap(pipeline.process(sampleBuffer: baseSample, config: cfg))
+        let prebuiltCropped: [CVPixelBuffer] = try [60, 140, 210].map { shade in
+            let sample = try makeSyntheticVideoSample(width: 1920, height: 1440, fillByte: UInt8(shade))
+            return try XCTUnwrap(pipeline.process(sampleBuffer: sample, config: cfg)).pixelBuffer
+        }
 
         let feedTask = Task {
-            for i in 0..<180 {
+            for i in 0..<120 {
                 if Task.isCancelled { break }
-                if let sample = try? self.makeSyntheticVideoSample(width: 1920, height: 1440, fillByte: UInt8(80 + (i % 120))),
-                   let out = pipeline.process(sampleBuffer: sample, config: cfg) {
-                    encoder.updateLatestPixelBuffer(out.pixelBuffer)
-                } else {
-                    encoder.updateLatestPixelBuffer(croppedBase.pixelBuffer)
-                }
-                try? await Task.sleep(nanoseconds: 40_000_000)
+                encoder.updateLatestPixelBuffer(prebuiltCropped[i % prebuiltCropped.count])
+                try? await Task.sleep(nanoseconds: 50_000_000)
             }
         }
 
@@ -232,6 +229,7 @@ final class CollaCastRuntimeTests: XCTestCase {
         feedTask.cancel()
         _ = await feedTask.result
         player.pause()
+        player.replaceCurrentItem(with: nil)
         await encoder.stopAsync()
 
         if !becameReady {

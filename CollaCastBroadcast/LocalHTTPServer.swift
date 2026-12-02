@@ -11,6 +11,7 @@ final class LocalHTTPServer {
     private var listener: NWListener?
     private let stateLock = NSLock()
     private var resolvedPort: UInt16
+    private var activeConnections: [ObjectIdentifier: NWConnection] = [:]
     var requestLogger: ((String) -> Void)?
 
     var actualPort: UInt16 {
@@ -79,9 +80,31 @@ final class LocalHTTPServer {
     func stop() {
         listener?.cancel()
         listener = nil
+        stateLock.lock()
+        let conns = Array(activeConnections.values)
+        activeConnections.removeAll()
+        stateLock.unlock()
+        for c in conns {
+            c.cancel()
+        }
     }
 
     private func handleConnection(_ connection: NWConnection) {
+        let key = ObjectIdentifier(connection)
+        stateLock.lock()
+        activeConnections[key] = connection
+        stateLock.unlock()
+
+        connection.stateUpdateHandler = { [weak self] state in
+            switch state {
+            case .cancelled, .failed:
+                self?.stateLock.lock()
+                self?.activeConnections.removeValue(forKey: key)
+                self?.stateLock.unlock()
+            default:
+                break
+            }
+        }
         connection.start(queue: queue)
         receiveHTTPRequest(on: connection, buffer: Data())
     }

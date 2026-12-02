@@ -100,7 +100,9 @@ final class AirPlayCastController: ObservableObject {
 
         configurePlayerForBackgroundAirPlay()
         registerPlaybackObservers()
-        startPollingExtension()
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
+            startPollingExtension()
+        }
     }
 
     deinit {

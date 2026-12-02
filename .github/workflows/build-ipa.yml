@@ -43,7 +43,7 @@ jobs:
 
       - name: Run automated runtime XCTest suite on iPad Simulator
         run: |
-          SIM_UDID=$(python3 -c '
+          export SIM_UDID=$(python3 -c '
           import json, subprocess
           data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"]))
           candidates = []
@@ -60,21 +60,31 @@ jobs:
           ')
           echo "Using Simulator UDID: $SIM_UDID"
           xcrun simctl list devices available | grep "$SIM_UDID" || true
-          xcrun simctl boot "$SIM_UDID" || true
-          xcodebuild \
-            -project CollaCast16x9.xcodeproj \
-            -scheme CollaCast16x9 \
-            -configuration Debug \
-            -destination "id=${SIM_UDID}" \
-            -derivedDataPath build-sim \
-            -parallel-testing-enabled NO \
-            -test-timeouts-enabled YES \
-            -default-test-execution-time-allowance 35 \
-            -maximum-test-execution-time-allowance 45 \
-            CODE_SIGN_IDENTITY="" \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO \
-            test
+          python3 -u -c '
+          import subprocess, sys, os
+          cmd = [
+              "xcodebuild",
+              "-project", "CollaCast16x9.xcodeproj",
+              "-scheme", "CollaCast16x9",
+              "-configuration", "Debug",
+              "-destination", "id=" + os.environ["SIM_UDID"],
+              "-derivedDataPath", "build-sim",
+              "-parallel-testing-enabled", "NO",
+              "-test-timeouts-enabled", "YES",
+              "-default-test-execution-time-allowance", "35",
+              "-maximum-test-execution-time-allowance", "45",
+              "CODE_SIGN_IDENTITY=",
+              "CODE_SIGNING_REQUIRED=NO",
+              "CODE_SIGNING_ALLOWED=NO",
+              "test"
+          ]
+          try:
+              res = subprocess.run(cmd, timeout=420)
+              sys.exit(res.returncode)
+          except subprocess.TimeoutExpired:
+              print("ERROR: xcodebuild test timed out after 420s", flush=True)
+              sys.exit(124)
+          '
 
       - name: Build unsigned Release app bundle (arm64 iphoneos)
         run: |
