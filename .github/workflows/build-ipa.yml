@@ -12,11 +12,11 @@ permissions:
 
 concurrency:
   group: "collacast-build-pages"
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   build:
-    runs-on: macos-latest
+    runs-on: macos-15
     outputs:
       version: ${{ steps.meta.outputs.version }}
       build_num: ${{ steps.meta.outputs.build_num }}
