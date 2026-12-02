@@ -67,7 +67,7 @@ final class CollaCastRuntimeTests: XCTestCase {
     }
 
     func testLLHLSStoreHTTPBlockingReloadAndPreloadHint() async throws {
-        let store = HLSMemoryStore(port: 0, enableLLHLSParts: true)
+        let store = HLSMemoryStore(port: 0, playlistMode: .llhls)
         let server = LocalHTTPServer(port: 0, store: store)
         try server.start(waitUntilReady: 3.0)
         defer { server.stop() }
@@ -140,20 +140,20 @@ final class CollaCastRuntimeTests: XCTestCase {
     }
 
     func testDirectShortIDRStreamAVPlayerPlayback() async throws {
-        try await runEndToEndAVPlayerVerification(enableLLHLSParts: false, label: "DirectShortIDR")
+        try await runEndToEndAVPlayerVerification(mode: .minimalShortIDR, label: "DirectShortIDR")
     }
 
     func testLLHLSPartialStreamAVPlayerPlayback() async throws {
-        try await runEndToEndAVPlayerVerification(enableLLHLSParts: true, label: "LLHLS")
+        try await runEndToEndAVPlayerVerification(mode: .llhls, label: "LLHLS")
     }
 
     // MARK: - Helpers
 
-    private func runEndToEndAVPlayerVerification(enableLLHLSParts: Bool, label: String) async throws {
+    private func runEndToEndAVPlayerVerification(mode: HLSMemoryStore.PlaylistMode, label: String) async throws {
         var cfg = CropConfiguration.default
         cfg.resolutionPreset = .p720
 
-        let store = HLSMemoryStore(port: 0, enableLLHLSParts: enableLLHLSParts)
+        let store = HLSMemoryStore(port: 0, playlistMode: mode)
         store.updateConfig(cfg)
         store.setStreaming(true)
 
@@ -187,7 +187,7 @@ final class CollaCastRuntimeTests: XCTestCase {
         }
 
         let readyDeadline = Date().addingTimeInterval(6.0)
-        var minSegments = enableLLHLSParts ? 1 : 2
+        let minSegments = (mode == .llhls) ? 1 : 2
         var initialPlaylist: String?
         while Date() < readyDeadline {
             if let pl = store.buildPlaylist(), store.snapshot().segmentsGenerated >= minSegments {
@@ -226,20 +226,24 @@ final class CollaCastRuntimeTests: XCTestCase {
             try await Task.sleep(nanoseconds: 120_000_000)
         }
 
+        if !becameReady {
+            logLock.lock()
+            let reqSummary = requestLog.joined(separator: " | ")
+            logLock.unlock()
+            let errorEvents = (item.errorLog()?.events ?? []).map { ev in
+                "code=\(ev.errorStatusCode) domain=\(ev.errorDomain) uri=\(ev.uri ?? "-") comment=\(ev.errorComment ?? "-")"
+            }.joined(separator: " ; ")
+            print("[\(label) DEBUG ERRORLOG] \(errorEvents)")
+            print("[\(label) DEBUG PLAYLIST]\n\(initialPlaylist ?? "nil")")
+            print("[\(label) DEBUG REQUESTS]\n\(reqSummary)")
+            print("[\(label) DEBUG LATEST PLAYLIST]\n\(store.buildPlaylist() ?? "nil")")
+        }
+
         feedTask.cancel()
         _ = await feedTask.result
         player.pause()
         player.replaceCurrentItem(with: nil)
         await encoder.stopAsync()
-
-        if !becameReady {
-            logLock.lock()
-            let reqSummary = requestLog.joined(separator: " | ")
-            logLock.unlock()
-            print("[\(label) DEBUG PLAYLIST]\n\(initialPlaylist ?? "nil")")
-            print("[\(label) DEBUG REQUESTS]\n\(reqSummary)")
-            print("[\(label) DEBUG LATEST PLAYLIST]\n\(store.buildPlaylist() ?? "nil")")
-        }
 
         XCTAssertNil(item.error, "\(label): AVPlayerItem error: \(String(describing: item.error))")
         XCTAssertTrue(becameReady, "\(label): AVPlayer did not reach readyToPlay + advance time (status=\(item.status.rawValue))")

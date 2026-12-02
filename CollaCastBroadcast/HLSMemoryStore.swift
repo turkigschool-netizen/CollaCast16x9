@@ -30,17 +30,24 @@ final class HLSMemoryStore: @unchecked Sendable {
         var timeoutItem: DispatchWorkItem?
     }
 
+    enum PlaylistMode: Sendable {
+        case llhls
+        case minimalShortIDR
+        case minimalAbsoluteURIs
+    }
+
     private let lock = NSLock()
     private let waiterQueue = DispatchQueue(label: "com.collacast.waiters", qos: .userInitiated)
 
     private var initSegment: Data?
     private var segments: [Segment] = []
     private var pendingParts: [PartialSegment] = []
-    private let maxSegments = 8
+    private let maxSegments = 12
     private let partsToRetainHistory = 3
     private var nextSequence = 1
     private var maxPartDurationSeen = 0.25
-    var enableLLHLSParts: Bool
+    var playlistMode: PlaylistMode
+    var baseURLPrefix: String?
 
     private var playlistWaiters: [UUID: PlaylistWaiter] = [:]
     private var partWaiters: [UUID: PartWaiter] = [:]
@@ -59,9 +66,9 @@ final class HLSMemoryStore: @unchecked Sendable {
     var onConfigChanged: ((CropConfiguration) -> Void)?
     var onStopRequested: (() -> Void)?
 
-    init(port: UInt16 = CropConfiguration.defaultPort, enableLLHLSParts: Bool = true) {
+    init(port: UInt16 = CropConfiguration.defaultPort, playlistMode: PlaylistMode = .minimalShortIDR) {
         self.activePort = port
-        self.enableLLHLSParts = enableLLHLSParts
+        self.playlistMode = playlistMode
     }
 
     func setStreaming(_ streaming: Bool) {
@@ -148,7 +155,7 @@ final class HLSMemoryStore: @unchecked Sendable {
 
         let msn = nextSequence
         let partIndex: Int
-        if enableLLHLSParts {
+        if playlistMode == .llhls {
             partIndex = pendingParts.count
             let part = PartialSegment(index: partIndex, duration: safeDuration, data: data)
             pendingParts.append(part)
@@ -387,29 +394,30 @@ final class HLSMemoryStore: @unchecked Sendable {
             return nil
         }
 
-        if !enableLLHLSParts {
-            let holdBack = max(0.45, config.segmentDurationSeconds * 2.2)
+        let prefix = (playlistMode == .minimalAbsoluteURIs ? (baseURLPrefix ?? "") : "")
+
+        if playlistMode != .llhls {
             let maxSegDur = max(1, Int(ceil(segments.map(\.duration).max() ?? 1.0)))
             var lines: [String] = [
                 "#EXTM3U",
                 "#EXT-X-VERSION:7",
                 "#EXT-X-TARGETDURATION:\(maxSegDur)",
                 "#EXT-X-INDEPENDENT-SEGMENTS",
-                String(format: "#EXT-X-SERVER-CONTROL:HOLD-BACK=%.3f", holdBack),
                 "#EXT-X-MEDIA-SEQUENCE:\(first.index)",
-                "#EXT-X-MAP:URI=\"init.mp4\""
+                "#EXT-X-MAP:URI=\"\(prefix)init.mp4\""
             ]
             for seg in segments {
                 lines.append(String(format: "#EXTINF:%.6f,", seg.duration))
-                lines.append("seg_\(seg.index).m4s")
+                lines.append("\(prefix)seg_\(seg.index).m4s")
             }
             return lines.joined(separator: "\n") + "\n"
         }
 
+        let maxSegDur = max(1, Int(ceil(segments.map(\.duration).max() ?? 1.0)))
         let basePartTarget = max(0.30, ceil((maxPartDurationSeen * 1.15) * 100.0) / 100.0)
         let partHoldBack = max(basePartTarget * 2.2, 0.70)
-        let holdBack = max(1.00, config.segmentDurationSeconds * Double(CropConfiguration.partsPerFullSegment) * 1.5)
-        let maxSegDur = max(1, Int(ceil(segments.map(\.duration).max() ?? 1.0)))
+        // RFC 8216bis §4.4.3.8: HOLD-BACK MUST be at least 3 * EXT-X-TARGETDURATION.
+        let holdBack = Double(maxSegDur) * 3.0
 
         var lines: [String] = [
             "#EXTM3U",
