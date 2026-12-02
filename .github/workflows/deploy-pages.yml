@@ -36,7 +36,8 @@ jobs:
         run: |
           python3 -c '
           import json, os, subprocess, urllib.request, hashlib
-          rel = json.loads(subprocess.check_output(["gh", "api", f"repos/{os.environ[\"GITHUB_REPOSITORY\"]}/releases/latest"], text=True))
+          repo = os.environ["GITHUB_REPOSITORY"]
+          rel = json.loads(subprocess.check_output(["gh", "api", f"repos/{repo}/releases/latest"], text=True))
           asset = next(a for a in rel["assets"] if a["name"].endswith(".ipa"))
           tag = rel["tag_name"]
           ver = tag.lstrip("v").split("-build.")[0]
