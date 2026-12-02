@@ -226,6 +226,7 @@ final class CollaCastRuntimeTests: XCTestCase {
             try await Task.sleep(nanoseconds: 120_000_000)
         }
 
+        var diagnosticSummary = ""
         if !becameReady {
             logLock.lock()
             let reqSummary = requestLog.joined(separator: " | ")
@@ -233,10 +234,8 @@ final class CollaCastRuntimeTests: XCTestCase {
             let errorEvents = (item.errorLog()?.events ?? []).map { ev in
                 "code=\(ev.errorStatusCode) domain=\(ev.errorDomain) uri=\(ev.uri ?? "-") comment=\(ev.errorComment ?? "-")"
             }.joined(separator: " ; ")
-            print("[\(label) DEBUG ERRORLOG] \(errorEvents)")
-            print("[\(label) DEBUG PLAYLIST]\n\(initialPlaylist ?? "nil")")
-            print("[\(label) DEBUG REQUESTS]\n\(reqSummary)")
-            print("[\(label) DEBUG LATEST PLAYLIST]\n\(store.buildPlaylist() ?? "nil")")
+            diagnosticSummary = "errorLog=[\(errorEvents)] reqs=[\(reqSummary)] playlist=[\(initialPlaylist ?? "nil")]"
+            print("[\(label) DEBUG] \(diagnosticSummary)")
         }
 
         feedTask.cancel()
@@ -245,8 +244,8 @@ final class CollaCastRuntimeTests: XCTestCase {
         player.replaceCurrentItem(with: nil)
         await encoder.stopAsync()
 
-        XCTAssertNil(item.error, "\(label): AVPlayerItem error: \(String(describing: item.error))")
-        XCTAssertTrue(becameReady, "\(label): AVPlayer did not reach readyToPlay + advance time (status=\(item.status.rawValue))")
+        XCTAssertNil(item.error, "\(label): AVPlayerItem error: \(String(describing: item.error)) | \(diagnosticSummary)")
+        XCTAssertTrue(becameReady, "\(label): AVPlayer did not reach readyToPlay + advance time (status=\(item.status.rawValue)) | \(diagnosticSummary)")
     }
 
     private func makeSyntheticVideoSample(width: Int, height: Int, fillByte: UInt8) throws -> CMSampleBuffer {
