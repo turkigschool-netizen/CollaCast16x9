@@ -16,7 +16,7 @@ concurrency:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     outputs:
       version: ${{ steps.meta.outputs.version }}
       build_num: ${{ steps.meta.outputs.build_num }}
