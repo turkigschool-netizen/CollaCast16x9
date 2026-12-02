@@ -60,12 +60,17 @@ jobs:
           ')
           echo "Using Simulator UDID: $SIM_UDID"
           xcrun simctl list devices available | grep "$SIM_UDID" || true
+          xcrun simctl boot "$SIM_UDID" || true
           xcodebuild \
             -project CollaCast16x9.xcodeproj \
             -scheme CollaCast16x9 \
             -configuration Debug \
             -destination "id=${SIM_UDID}" \
             -derivedDataPath build-sim \
+            -parallel-testing-enabled NO \
+            -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 35 \
+            -maximum-test-execution-time-allowance 45 \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGNING_ALLOWED=NO \

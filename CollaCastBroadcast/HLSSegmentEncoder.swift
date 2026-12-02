@@ -188,6 +188,8 @@ final class HLSSegmentEncoder: NSObject, AVAssetWriterDelegate {
             completion?()
             return
         }
+        let vIn = videoInput
+        let aIn = audioInput
         writer = nil
         videoInput = nil
         adaptor = nil
@@ -198,13 +200,11 @@ final class HLSSegmentEncoder: NSObject, AVAssetWriterDelegate {
         totalAudioSamplesSent = 0
 
         if w.status == .writing {
-            w.finishWriting {
-                completion?()
-            }
-        } else {
-            w.cancelWriting()
-            completion?()
+            vIn?.markAsFinished()
+            aIn?.markAsFinished()
         }
+        w.cancelWriting()
+        completion?()
     }
 
     private func startHeartbeat() {
