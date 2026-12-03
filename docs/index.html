@@ -89,22 +89,21 @@
     </section>
 
     <section class="card">
-      <h2>التثبيت على الآيباد (ضغطة واحدة عبر SideStore)</h2>
-      <p>بعد تثبيت <strong>SideStore</strong> وتفعيل <strong>LocalDevVPN</strong>، افتح هذه الصفحة من Safari على الآيباد واضغط زر التثبيت المباشر:</p>
+      <h2>التثبيت والتشغيل بدون VPN (عبر اللابتوب أو تحميل IPA)</h2>
+      <p>يعمل التطبيق محليًا بالكامل مع <strong>CollaNote الأصلي</strong> دون أي VPN أو اشتراكات مدفوعة. التوقيع المجاني من Apple يتطلب التثبيت لأول مرة عبر USB باستخدام <strong>Sideloadly</strong> مع تفعيل <strong>Automatic Refresh</strong> للتجديد التلقائي عبر Wi-Fi مع إبقاء إضافة البث:</p>
       <div class="btns">
-        <a id="sidestoreInstallBtn" class="btn btn-primary" href="sidestore://install?url=https%3A%2F%2Fgithub.com%2Fturkigschool-netizen%2FCollaCast16x9%2Freleases%2Flatest%2Fdownload%2FCollaCast16x9-unsigned.ipa">تثبيت في SideStore مباشرة</a>
-        <a id="sidestoreSourceBtn" class="btn btn-secondary" href="sidestore://source?url=https%3A%2F%2Fturkigschool-netizen.github.io%2FCollaCast16x9%2Fapps.json">إضافة المصدر في SideStore</a>
-        <a id="ipaBtn" class="btn btn-secondary" href="https://github.com/turkigschool-netizen/CollaCast16x9/releases/latest/download/CollaCast16x9-unsigned.ipa">تحميل ملف IPA</a>
+        <a id="ipaBtn" class="btn btn-primary" href="https://github.com/turkigschool-netizen/CollaCast16x9/releases/latest/download/CollaCast16x9-unsigned.ipa">تحميل أحدث ملف IPA مباشر</a>
+        <a id="releasePageBtn" class="btn btn-secondary" href="https://github.com/turkigschool-netizen/CollaCast16x9/releases/latest">صفحة الإصدار على GitHub</a>
       </div>
       <div id="releaseMeta" class="meta">جارٍ قراءة أحدث نسخة...</div>
     </section>
 
     <section class="card">
-      <h2>التشغيل في 3 خطوات</h2>
+      <h2>تشغيل البث 16:9 مع CollaNote في 3 خطوات</h2>
       <ol>
+        <li>من الآيباد: <strong>الإعدادات -&gt; عام -&gt; إدارة VPN والجهاز</strong> ثم اختر حسابك واضغط <strong>الوثوق (Trust)</strong>.</li>
         <li>افتح <strong>CollaCast 16:9</strong> واضغط <strong>بدء الالتقاط</strong> ثم اختر <code>CollaCast 16:9 Broadcast</code>.</li>
-        <li>اضغط <strong>اختيار التلفزيون</strong> واختر شاشة الفصل عبر AirPlay.</li>
-        <li>انتقل إلى <strong>CollaNote</strong> واكتب بالقلم (ضع نافذته في أعلى الشاشة عبر Windowed Apps لعرض كامل 16:9).</li>
+        <li>اضغط <strong>اختيار التلفزيون</strong> واختر شاشة التلفزيون عبر AirPlay، ثم افتح <strong>CollaNote الأصلي</strong> في الجزء العلوي 16:9 ليعرض ملء الشاشة دون حواف سوداء.</li>
       </ol>
     </section>
   </div>
@@ -113,18 +112,12 @@
     (async function () {
       const metaEl = document.getElementById("releaseMeta");
       const ipaBtn = document.getElementById("ipaBtn");
-      const installBtn = document.getElementById("sidestoreInstallBtn");
-      const sourceBtn = document.getElementById("sidestoreSourceBtn");
-
-      const sourceURL = new URL("./apps.json", window.location.href).href;
-      sourceBtn.href = "sidestore://source?url=" + encodeURIComponent(sourceURL);
 
       try {
         const res = await fetch("./release-meta.json?_=" + Date.now());
         if (!res.ok) throw new Error("HTTP " + res.status);
         const data = await res.json();
         ipaBtn.href = data.downloadURL;
-        installBtn.href = "sidestore://install?url=" + encodeURIComponent(data.downloadURL);
         const mb = (data.size / (1024 * 1024)).toFixed(2);
         metaEl.textContent = "الإصدار: " + data.version + " (build " + data.build + ") | الحجم: " + mb + " MB | SHA-256: " + data.sha256;
       } catch (e) {
