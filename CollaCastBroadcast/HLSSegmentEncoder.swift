@@ -4,35 +4,37 @@ import CoreMedia
 import CoreVideo
 import UniformTypeIdentifiers
 
-/// Hardware H.264 + Silent AAC fragmented MP4 HLS encoder using `AVAssetWriter` (`mpeg4AppleHLS`).
-/// Normalizes all timestamps to `.zero` relative to the first frame (`initialSegmentStartTime = .zero`)
-/// and runs a frame-repeat heartbeat timer so AirPlay playback never stalls when CollaNote is static.
+/// Hardware H.264 + Live App Audio / Silent AAC fragmented MP4 LL-HLS encoder (`mpeg4AppleHLS`).
+/// Accepts real `RPSampleBufferType.audioApp` PCM (handling Big/Little-Endian conversion seamlessly)
+/// and falls back to silent AAC heartbeat frames during quiet periods so AirPlay never stalls.
 final class HLSSegmentEncoder: NSObject, AVAssetWriterDelegate {
     private let store: HLSMemoryStore
-    private let encodeQueue = DispatchQueue(label: "com.collacast.encode", qos: .userInitiated)
+    private let encodeQueue = DispatchQueue(label: "com.collacast.hlsencode", qos: .userInitiated)
 
     private var writer: AVAssetWriter?
     private var videoInput: AVAssetWriterInput?
     private var adaptor: AVAssetWriterInputPixelBufferAdaptor?
     private var audioInput: AVAssetWriterInput?
-    private var audioFormatDesc: CMAudioFormatDescription?
+    private var silentAudioFormatDesc: CMAudioFormatDescription?
 
     private var latestPixelBuffer: CVPixelBuffer?
     private var sessionStarted = false
     private var sessionBaseHostTime: CMTime = .invalid
     private var lastVideoRelPTS: CMTime = .invalid
-    private var totalAudioSamplesSent: Int64 = 0
+    private var totalAudioFramesSent: Int64 = 0
+    private var lastRealAudioHostNanos: UInt64 = 0
     private var heartbeatTimer: DispatchSourceTimer?
     private var activeConfig: CropConfiguration
     private var isStopped = false
 
     private let audioSampleRate: Double = 48_000
+    private let audioChannels: UInt32 = 2
 
     init(store: HLSMemoryStore) {
         self.store = store
         self.activeConfig = store.currentConfig()
         super.init()
-        setupAudioFormatDescription()
+        setupSilentAudioFormatDescription()
     }
 
     func start() {
@@ -40,6 +42,7 @@ final class HLSSegmentEncoder: NSObject, AVAssetWriterDelegate {
             guard let self else { return }
             self.isStopped = false
             self.activeConfig = self.store.currentConfig()
+            guard self.activeConfig.hlsEnabled else { return }
             self.configureWriter(with: self.activeConfig)
             self.startHeartbeat()
         }
@@ -70,17 +73,31 @@ final class HLSSegmentEncoder: NSObject, AVAssetWriterDelegate {
     func reconfigureIfNeeded(config: CropConfiguration) {
         encodeQueue.async { [weak self] in
             guard let self, !self.isStopped else { return }
-            let needsWriterReset = config.resolutionPreset != self.activeConfig.resolutionPreset
+
+            if !config.hlsEnabled {
+                self.activeConfig = config
+                self.heartbeatTimer?.cancel()
+                self.heartbeatTimer = nil
+                self.tearDownWriter()
+                return
+            }
+
+            let writerInactive = (self.writer == nil)
+            let needsWriterReset = writerInactive
+                || config.resolutionPreset != self.activeConfig.resolutionPreset
                 || config.targetFPS != self.activeConfig.targetFPS
                 || abs(config.segmentDurationSeconds - self.activeConfig.segmentDurationSeconds) > 0.01
                 || config.bitrateBps != self.activeConfig.bitrateBps
 
             if needsWriterReset {
                 self.activeConfig = config
+                if !writerInactive {
+                    self.store.markDiscontinuity()
+                }
                 self.heartbeatTimer?.cancel()
                 self.heartbeatTimer = nil
                 self.tearDownWriter { [weak self] in
-                    guard let self, !self.isStopped else { return }
+                    guard let self, !self.isStopped, self.activeConfig.hlsEnabled else { return }
                     self.configureWriter(with: config)
                     self.startHeartbeat()
                 }
@@ -92,19 +109,58 @@ final class HLSSegmentEncoder: NSObject, AVAssetWriterDelegate {
         encodeQueue.async { [weak self] in
             guard let self, !self.isStopped else { return }
             self.latestPixelBuffer = pixelBuffer
-            self.emitFrameIfReady()
+            guard self.activeConfig.hlsEnabled, self.writer != nil else { return }
+            self.emitVideoFrameIfReady(force: true)
         }
     }
 
-    private func setupAudioFormatDescription() {
+    func appendAppAudio(_ sampleBuffer: CMSampleBuffer) {
+        let converted = normalizeAppAudioSampleBuffer(sampleBuffer)
+        guard let normalized = converted else { return }
+        store.recordAudioBufferReceived()
+
+        encodeQueue.async { [weak self] in
+            guard let self, !self.isStopped, self.activeConfig.hlsEnabled else { return }
+            guard let w = self.writer, w.status == .writing, self.sessionStarted,
+                  let aInput = self.audioInput, aInput.isReadyForMoreMediaData else {
+                return
+            }
+
+            let now = CMClockGetTime(CMClockGetHostTimeClock())
+            let relSeconds = max(0.0, CMTimeSubtract(now, self.sessionBaseHostTime).seconds)
+            let targetFrameOffset = Int64(relSeconds * self.audioSampleRate)
+            if targetFrameOffset > self.totalAudioFramesSent {
+                // Keep timeline tightly synchronized without gap jumps.
+                self.totalAudioFramesSent = targetFrameOffset
+            }
+
+            let pts = CMTime(value: self.totalAudioFramesSent, timescale: Int32(self.audioSampleRate))
+            let numSamples = CMSampleBufferGetNumSamples(normalized)
+            if let desc = CMSampleBufferGetFormatDescription(normalized),
+               let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(desc)?.pointee,
+               asbd.mSampleRate > 0 {
+                let resampledFrames = Int64(round(Double(numSamples) * (self.audioSampleRate / asbd.mSampleRate)))
+                if let retimed = self.retimeAudioSampleBuffer(normalized, pts: pts) {
+                    if aInput.append(retimed) {
+                        self.totalAudioFramesSent += max(1, resampledFrames)
+                        self.lastRealAudioHostNanos = DispatchTime.now().uptimeNanoseconds
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - Setup & Teardown
+
+    private func setupSilentAudioFormatDescription() {
         var asbd = AudioStreamBasicDescription(
             mSampleRate: audioSampleRate,
             mFormatID: kAudioFormatLinearPCM,
             mFormatFlags: kAudioFormatFlagIsSignedInteger | kAudioFormatFlagIsPacked,
-            mBytesPerPacket: 2,
+            mBytesPerPacket: 4,
             mFramesPerPacket: 1,
-            mBytesPerFrame: 2,
-            mChannelsPerFrame: 1,
+            mBytesPerFrame: 4,
+            mChannelsPerFrame: audioChannels,
             mBitsPerChannel: 16,
             mReserved: 0
         )
@@ -119,7 +175,7 @@ final class HLSSegmentEncoder: NSObject, AVAssetWriterDelegate {
             extensions: nil,
             formatDescriptionOut: &desc
         )
-        audioFormatDesc = desc
+        silentAudioFormatDesc = desc
     }
 
     private func configureWriter(with config: CropConfiguration) {
@@ -140,7 +196,7 @@ final class HLSSegmentEncoder: NSObject, AVAssetWriterDelegate {
                 AVVideoAverageBitRateKey: config.bitrateBps,
                 AVVideoMaxKeyFrameIntervalKey: keyFrameCount,
                 AVVideoExpectedSourceFrameRateKey: config.targetFPS,
-                AVVideoProfileLevelKey: AVVideoProfileLevelH264MainAutoLevel,
+                AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
                 AVVideoH264EntropyModeKey: AVVideoH264EntropyModeCABAC,
                 AVVideoAllowFrameReorderingKey: false
             ]
@@ -162,8 +218,8 @@ final class HLSSegmentEncoder: NSObject, AVAssetWriterDelegate {
         let audioSettings: [String: Any] = [
             AVFormatIDKey: kAudioFormatMPEG4AAC,
             AVSampleRateKey: audioSampleRate,
-            AVNumberOfChannelsKey: 1,
-            AVEncoderBitRateKey: 32_000
+            AVNumberOfChannelsKey: Int(audioChannels),
+            AVEncoderBitRateKey: 96_000
         ]
         let aInput = AVAssetWriterInput(mediaType: .audio, outputSettings: audioSettings)
         aInput.expectsMediaDataInRealTime = true
@@ -180,7 +236,8 @@ final class HLSSegmentEncoder: NSObject, AVAssetWriterDelegate {
         self.sessionStarted = false
         self.sessionBaseHostTime = .invalid
         self.lastVideoRelPTS = .invalid
-        self.totalAudioSamplesSent = 0
+        self.totalAudioFramesSent = 0
+        self.lastRealAudioHostNanos = 0
     }
 
     private func tearDownWriter(completion: (() -> Void)? = nil) {
@@ -197,7 +254,7 @@ final class HLSSegmentEncoder: NSObject, AVAssetWriterDelegate {
         sessionStarted = false
         sessionBaseHostTime = .invalid
         lastVideoRelPTS = .invalid
-        totalAudioSamplesSent = 0
+        totalAudioFramesSent = 0
 
         if w.status == .writing {
             vIn?.markAsFinished()
@@ -208,17 +265,17 @@ final class HLSSegmentEncoder: NSObject, AVAssetWriterDelegate {
     }
 
     private func startHeartbeat() {
-        let intervalMs = max(16, Int(1000.0 / Double(max(10, activeConfig.targetFPS))))
+        let intervalMs = max(16, Int(1000.0 / Double(max(15, activeConfig.targetFPS))))
         let timer = DispatchSource.makeTimerSource(queue: encodeQueue)
         timer.schedule(deadline: .now() + .milliseconds(intervalMs), repeating: .milliseconds(intervalMs))
         timer.setEventHandler { [weak self] in
-            self?.emitFrameIfReady()
+            self?.emitVideoFrameIfReady(force: false)
         }
         timer.resume()
         heartbeatTimer = timer
     }
 
-    private func emitFrameIfReady() {
+    private func emitVideoFrameIfReady(force: Bool) {
         guard !isStopped,
               let pixelBuffer = latestPixelBuffer,
               let w = writer,
@@ -235,9 +292,9 @@ final class HLSSegmentEncoder: NSObject, AVAssetWriterDelegate {
             w.startSession(atSourceTime: .zero)
             sessionStarted = true
             lastVideoRelPTS = .zero
-            totalAudioSamplesSent = 0
+            totalAudioFramesSent = 0
             pixelAdaptor.append(pixelBuffer, withPresentationTime: .zero)
-            pumpSilentAudioUpTo(relSeconds: 0.0)
+            pumpSilentAudioIfQuiet(relSeconds: 0.0)
             return
         }
 
@@ -246,33 +303,38 @@ final class HLSSegmentEncoder: NSObject, AVAssetWriterDelegate {
             timescale: 600,
             method: .default
         )
-        let minFrameDelta = 1.0 / Double(max(10, activeConfig.targetFPS))
+        let minFrameDelta = 1.0 / Double(max(15, activeConfig.targetFPS))
         let elapsed = CMTimeSubtract(relPTS, lastVideoRelPTS).seconds
-        if elapsed >= (minFrameDelta * 0.8), vInput.isReadyForMoreMediaData {
+        let minAccepted = force ? 0.004 : (minFrameDelta * 0.85)
+        if elapsed >= minAccepted, vInput.isReadyForMoreMediaData {
             lastVideoRelPTS = relPTS
             pixelAdaptor.append(pixelBuffer, withPresentationTime: relPTS)
         }
 
-        pumpSilentAudioUpTo(relSeconds: max(0.0, relPTS.seconds))
+        pumpSilentAudioIfQuiet(relSeconds: max(0.0, relPTS.seconds))
     }
 
-    private func pumpSilentAudioUpTo(relSeconds: Double) {
+    private func pumpSilentAudioIfQuiet(relSeconds: Double) {
+        let nowNanos = DispatchTime.now().uptimeNanoseconds
+        if lastRealAudioHostNanos > 0 && nowNanos >= lastRealAudioHostNanos && (nowNanos - lastRealAudioHostNanos) < 45_000_000 {
+            return
+        }
         guard let aInput = audioInput,
-              let fmt = audioFormatDesc else {
+              let fmt = silentAudioFormatDesc else {
             return
         }
 
-        let desiredTotalSamples = max(1024, Int64((relSeconds + 0.015) * audioSampleRate))
+        let desiredTotalFrames = max(1024, Int64((relSeconds + 0.015) * audioSampleRate))
 
         var iterations = 0
-        while (desiredTotalSamples - totalAudioSamplesSent) >= 1024,
+        while (desiredTotalFrames - totalAudioFramesSent) >= 1024,
               aInput.isReadyForMoreMediaData,
               iterations < 4 {
             iterations += 1
-            let chunk = min(2048, Int(desiredTotalSamples - totalAudioSamplesSent))
-            let chunkPTS = CMTime(value: totalAudioSamplesSent, timescale: Int32(audioSampleRate))
+            let chunkFrames = min(2048, Int(desiredTotalFrames - totalAudioFramesSent))
+            let chunkPTS = CMTime(value: totalAudioFramesSent, timescale: Int32(audioSampleRate))
+            let byteCount = chunkFrames * 4
 
-            let byteCount = chunk * 2
             var blockBuffer: CMBlockBuffer?
             let status = CMBlockBufferCreateWithMemoryBlock(
                 allocator: kCFAllocatorDefault,
@@ -295,18 +357,117 @@ final class HLSSegmentEncoder: NSObject, AVAssetWriterDelegate {
                 allocator: kCFAllocatorDefault,
                 dataBuffer: blockBuffer,
                 formatDescription: fmt,
-                sampleCount: chunk,
+                sampleCount: chunkFrames,
                 presentationTimeStamp: chunkPTS,
                 packetDescriptions: nil,
                 sampleBufferOut: &sampleBuffer
             )
             if sbStatus == noErr, let sampleBuffer {
                 aInput.append(sampleBuffer)
-                totalAudioSamplesSent += Int64(chunk)
+                totalAudioFramesSent += Int64(chunkFrames)
             } else {
                 break
             }
         }
+    }
+
+    // MARK: - ReplayKit Audio Normalization
+
+    private func normalizeAppAudioSampleBuffer(_ sampleBuffer: CMSampleBuffer) -> CMSampleBuffer? {
+        guard let fmtDesc = CMSampleBufferGetFormatDescription(sampleBuffer),
+              let asbdPtr = CMAudioFormatDescriptionGetStreamBasicDescription(fmtDesc) else {
+            return nil
+        }
+        var asbd = asbdPtr.pointee
+        guard asbd.mFormatID == kAudioFormatLinearPCM else { return nil }
+
+        let isBigEndian = (asbd.mFormatFlags & kAudioFormatFlagIsBigEndian) != 0
+        guard isBigEndian, asbd.mBitsPerChannel == 16 else {
+            return sampleBuffer
+        }
+
+        guard let blockBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else { return nil }
+        let length = CMBlockBufferGetDataLength(blockBuffer)
+        guard length > 0 else { return nil }
+
+        var pcmData = Data(count: length)
+        let copyStatus = pcmData.withUnsafeMutableBytes { ptr -> OSStatus in
+            guard let base = ptr.baseAddress else { return -1 }
+            return CMBlockBufferCopyDataBytes(blockBuffer, atOffset: 0, dataLength: length, destination: base)
+        }
+        guard copyStatus == kCMBlockBufferNoErr else { return nil }
+
+        pcmData.withUnsafeMutableBytes { rawPtr in
+            let int16Buf = rawPtr.bindMemory(to: Int16.self)
+            for idx in 0..<int16Buf.count {
+                int16Buf[idx] = Int16(bigEndian: int16Buf[idx])
+            }
+        }
+
+        asbd.mFormatFlags &= ~kAudioFormatFlagIsBigEndian
+        var newDesc: CMAudioFormatDescription?
+        CMAudioFormatDescriptionCreate(
+            allocator: kCFAllocatorDefault,
+            asbd: &asbd,
+            layoutSize: 0,
+            layout: nil,
+            magicCookieSize: 0,
+            magicCookie: nil,
+            extensions: nil,
+            formatDescriptionOut: &newDesc
+        )
+        guard let leDesc = newDesc else { return nil }
+
+        var newBlock: CMBlockBuffer?
+        let blkStatus = CMBlockBufferCreateWithMemoryBlock(
+            allocator: kCFAllocatorDefault,
+            memoryBlock: nil,
+            blockLength: length,
+            blockAllocator: kCFAllocatorDefault,
+            customBlockSource: nil,
+            offsetToData: 0,
+            dataLength: length,
+            flags: 0,
+            blockBufferOut: &newBlock
+        )
+        guard blkStatus == kCMBlockBufferNoErr, let leBlock = newBlock,
+              CMBlockBufferAssureBlockMemory(leBlock) == kCMBlockBufferNoErr else { return nil }
+        let replaceStatus = pcmData.withUnsafeBytes { ptr -> OSStatus in
+            guard let base = ptr.baseAddress else { return -1 }
+            return CMBlockBufferReplaceDataBytes(with: base, blockBuffer: leBlock, offsetIntoDestination: 0, dataLength: length)
+        }
+        guard replaceStatus == kCMBlockBufferNoErr else { return nil }
+
+        var timing = CMSampleTimingInfo()
+        CMSampleBufferGetSampleTimingInfo(sampleBuffer, at: 0, timingInfoOut: &timing)
+        var outSample: CMSampleBuffer?
+        let sbStatus = CMAudioSampleBufferCreateReadyWithPacketDescriptions(
+            allocator: kCFAllocatorDefault,
+            dataBuffer: leBlock,
+            formatDescription: leDesc,
+            sampleCount: CMSampleBufferGetNumSamples(sampleBuffer),
+            presentationTimeStamp: timing.presentationTimeStamp,
+            packetDescriptions: nil,
+            sampleBufferOut: &outSample
+        )
+        return sbStatus == noErr ? outSample : nil
+    }
+
+    private func retimeAudioSampleBuffer(_ sampleBuffer: CMSampleBuffer, pts: CMTime) -> CMSampleBuffer? {
+        var timing = CMSampleTimingInfo(
+            duration: CMSampleBufferGetDuration(sampleBuffer),
+            presentationTimeStamp: pts,
+            decodeTimeStamp: .invalid
+        )
+        var outSample: CMSampleBuffer?
+        let status = CMSampleBufferCreateCopyWithNewTiming(
+            allocator: kCFAllocatorDefault,
+            sampleBuffer: sampleBuffer,
+            sampleTimingEntryCount: 1,
+            sampleTimingArray: &timing,
+            sampleBufferOut: &outSample
+        )
+        return status == noErr ? outSample : nil
     }
 
     // MARK: - AVAssetWriterDelegate

@@ -54,8 +54,44 @@ struct AirPlayRoutePickerButton: UIViewRepresentable {
     func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
 }
 
-/// Preview surface for the 16:9 HLS player. Automatically detaches `AVPlayerLayer.player`
-/// when entering the background so iPadOS keeps AirPlay video running while CollaNote is frontmost.
+/// Hardware-accelerated `AVSampleBufferDisplayLayer` view for ultra-low-latency preview & TV display.
+final class SampleBufferLayerUIView: UIView {
+    override class var layerClass: AnyClass {
+        AVSampleBufferDisplayLayer.self
+    }
+
+    var displayLayer: AVSampleBufferDisplayLayer {
+        layer as! AVSampleBufferDisplayLayer
+    }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        displayLayer.videoGravity = .resizeAspect
+        displayLayer.backgroundColor = UIColor.black.cgColor
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+}
+
+struct DirectSampleDisplayView: UIViewRepresentable {
+    func makeUIView(context: Context) -> SampleBufferLayerUIView {
+        let view = SampleBufferLayerUIView()
+        DirectStreamClient.shared.registerLayer(view.displayLayer)
+        return view
+    }
+
+    func updateUIView(_ uiView: SampleBufferLayerUIView, context: Context) {
+        DirectStreamClient.shared.registerLayer(uiView.displayLayer)
+    }
+
+    static func dismantleUIView(_ uiView: SampleBufferLayerUIView, coordinator: ()) {
+        DirectStreamClient.shared.unregisterLayer(uiView.displayLayer)
+    }
+}
+
+/// Keeps the `AVPlayer` alive during background transitions when AirPlay Video (LL-HLS) is active.
 final class DetachingPlayerUIView: UIView {
     private var resignObserver: NSObjectProtocol?
     private var activeObserver: NSObjectProtocol?

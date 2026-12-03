@@ -2,7 +2,7 @@ import Foundation
 import CoreGraphics
 
 /// Shared configuration transferred over localhost HTTP between the host app and broadcast extension.
-/// Using HTTP on localhost avoids `com.apple.security.application-groups`, allowing free Apple ID signing.
+/// Using HTTP/TCP on localhost avoids `com.apple.security.application-groups`, allowing free Apple ID signing.
 struct CropConfiguration: Codable, Equatable, Sendable {
     /// Normalized horizontal origin [0, 1] in upright display coordinates (top-left origin).
     var normalizedX: Double
@@ -12,14 +12,18 @@ struct CropConfiguration: Codable, Equatable, Sendable {
     var normalizedWidth: Double
     /// Target output width/height preset.
     var resolutionPreset: ResolutionPreset
-    /// Target frame rate cap for ReplayKit buffer pacing.
+    /// Target frame rate cap for capture and encoding.
     var targetFPS: Int
     /// Target H.264 average bitrate in bits per second.
     var bitrateBps: Int
-    /// Short independent-IDR segment interval in seconds (0.25s minimizes latency over HTTP/1.1 AirPlay).
+    /// Partial segment duration in seconds for LL-HLS (0.20s parts grouped into ~0.8s parent segments).
     var segmentDurationSeconds: Double
+    /// Controls ReplayKit orientation compensation when needed across iPad models.
+    var orientationMode: OrientationMode
+    /// Enables or pauses the background LL-HLS writer to conserve extension memory when using Mirror mode.
+    var hlsEnabled: Bool
 
-    static let partsPerFullSegment = 3
+    static let partsPerFullSegment = 4
 
     enum ResolutionPreset: String, Codable, CaseIterable, Identifiable, Sendable {
         case p1080 = "1080p"
@@ -42,17 +46,73 @@ struct CropConfiguration: Codable, Equatable, Sendable {
         }
     }
 
+    enum OrientationMode: String, Codable, CaseIterable, Identifiable, Sendable {
+        case auto
+        case rotate180
+        case swap90
+        case raw
+
+        var id: String { rawValue }
+
+        var label: String {
+            switch self {
+            case .auto: return "تلقائي"
+            case .rotate180: return "عكس 180°"
+            case .swap90: return "تبديل 90°"
+            case .raw: return "بدون تدوير"
+            }
+        }
+    }
+
     static let defaultPort: UInt16 = 8888
+    static let directStreamPort: UInt16 = 8889
 
     static let `default` = CropConfiguration(
         normalizedX: 0.0,
-        normalizedY: 0.032,
+        normalizedY: 0.16,
         normalizedWidth: 1.0,
         resolutionPreset: .p1080,
-        targetFPS: 30,
-        bitrateBps: 5_500_000,
-        segmentDurationSeconds: 0.25
+        targetFPS: 60,
+        bitrateBps: 8_500_000,
+        segmentDurationSeconds: 0.20,
+        orientationMode: .auto,
+        hlsEnabled: true
     )
+
+    init(
+        normalizedX: Double,
+        normalizedY: Double,
+        normalizedWidth: Double,
+        resolutionPreset: ResolutionPreset,
+        targetFPS: Int,
+        bitrateBps: Int,
+        segmentDurationSeconds: Double,
+        orientationMode: OrientationMode = .auto,
+        hlsEnabled: Bool = true
+    ) {
+        self.normalizedX = normalizedX
+        self.normalizedY = normalizedY
+        self.normalizedWidth = normalizedWidth
+        self.resolutionPreset = resolutionPreset
+        self.targetFPS = targetFPS
+        self.bitrateBps = bitrateBps
+        self.segmentDurationSeconds = segmentDurationSeconds
+        self.orientationMode = orientationMode
+        self.hlsEnabled = hlsEnabled
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        normalizedX = try c.decodeIfPresent(Double.self, forKey: .normalizedX) ?? 0.0
+        normalizedY = try c.decodeIfPresent(Double.self, forKey: .normalizedY) ?? 0.16
+        normalizedWidth = try c.decodeIfPresent(Double.self, forKey: .normalizedWidth) ?? 1.0
+        resolutionPreset = try c.decodeIfPresent(ResolutionPreset.self, forKey: .resolutionPreset) ?? .p1080
+        targetFPS = try c.decodeIfPresent(Int.self, forKey: .targetFPS) ?? 60
+        bitrateBps = try c.decodeIfPresent(Int.self, forKey: .bitrateBps) ?? 8_500_000
+        segmentDurationSeconds = try c.decodeIfPresent(Double.self, forKey: .segmentDurationSeconds) ?? 0.20
+        orientationMode = try c.decodeIfPresent(OrientationMode.self, forKey: .orientationMode) ?? .auto
+        hlsEnabled = try c.decodeIfPresent(Bool.self, forKey: .hlsEnabled) ?? true
+    }
 
     /// Computes an exact 16:9 source rectangle in upright CoreGraphics/UI coordinates (top-left origin)
     /// without distortion. Clamps to display bounds while keeping 16:9 ratio intact.
@@ -104,4 +164,11 @@ struct StreamStatusSnapshot: Codable, Sendable {
     var outputHeight: Int
     var cropRectDescription: String
     var lastSegmentDuration: Double
+    var cropAvgMs: Double
+    var encodeAvgMs: Double
+    var measuredFPS: Double
+    var freeMemoryMB: Int
+    var rawOrientation: UInt32
+    var directClientsConnected: Int
+    var audioBuffersReceived: Int
 }

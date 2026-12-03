@@ -1,5 +1,6 @@
 import ReplayKit
 import CoreMedia
+import os
 
 private struct UncheckedSampleBufferBox: @unchecked Sendable {
     let buffer: CMSampleBuffer
@@ -8,18 +9,25 @@ private struct UncheckedSampleBufferBox: @unchecked Sendable {
 final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable {
     private let store = HLSMemoryStore(port: CropConfiguration.defaultPort)
     private lazy var httpServer = LocalHTTPServer(port: CropConfiguration.defaultPort, store: store)
+    private let directEncoder = LiveH264StreamEncoder(port: CropConfiguration.directStreamPort)
     private let cropPipeline = PixelCropPipeline()
-    private lazy var encoder = HLSSegmentEncoder(store: store)
+    private lazy var hlsEncoder = HLSSegmentEncoder(store: store)
     private let processQueue = DispatchQueue(label: "com.collacast.crop", qos: .userInteractive)
     private let frameGate = DispatchSemaphore(value: 1)
 
     override init() {
         super.init()
         store.onConfigChanged = { [weak self] newConfig in
-            self?.encoder.reconfigureIfNeeded(config: newConfig)
+            self?.hlsEncoder.reconfigureIfNeeded(config: newConfig)
         }
         store.onStopRequested = { [weak self] in
             self?.stopFromHostApp()
+        }
+        directEncoder.onEncodeMetrics = { [weak self] ms in
+            self?.store.recordEncodeMs(ms)
+        }
+        directEncoder.onClientCountChanged = { [weak self] count in
+            self?.store.setDirectClientsConnected(count)
         }
     }
 
@@ -27,30 +35,33 @@ final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable {
         store.setStreaming(true)
         do {
             try httpServer.start()
+            try directEncoder.start()
         } catch {
             finishBroadcastWithError(error)
             return
         }
-        encoder.start()
+        hlsEncoder.start()
     }
 
     override func broadcastPaused() {
-        // Keep HTTP server and heartbeat alive cleanly.
+        // Keep HTTP, Direct TCP, and heartbeat alive cleanly.
     }
 
     override func broadcastResumed() {
-        // Resumes incoming ReplayKit frames automatically.
+        directEncoder.forceKeyframe()
     }
 
     override func broadcastFinished() {
         store.setStreaming(false)
-        encoder.stop()
+        directEncoder.stop()
+        hlsEncoder.stop()
         httpServer.stop()
     }
 
     private func stopFromHostApp() {
         store.setStreaming(false)
-        encoder.stop { [weak self] in
+        directEncoder.stop()
+        hlsEncoder.stop { [weak self] in
             self?.httpServer.stop()
             let err = NSError(
                 domain: "com.collacast.broadcast",
@@ -62,7 +73,15 @@ final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable {
     }
 
     override func processSampleBuffer(_ sampleBuffer: CMSampleBuffer, with sampleBufferType: RPSampleBufferType) {
-        guard sampleBufferType == .video else {
+        switch sampleBufferType {
+        case .audioApp:
+            hlsEncoder.appendAppAudio(sampleBuffer)
+            return
+        case .audioMic:
+            return
+        case .video:
+            break
+        @unknown default:
             return
         }
 
@@ -72,6 +91,7 @@ final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable {
             return
         }
 
+        let captureHostNanos = DispatchTime.now().uptimeNanoseconds
         let config = store.currentConfig()
         let boxedSample = UncheckedSampleBufferBox(buffer: sampleBuffer)
         processQueue.async { [weak self] in
@@ -79,13 +99,22 @@ final class SampleHandler: RPBroadcastSampleHandler, @unchecked Sendable {
             defer { self.frameGate.signal() }
             autoreleasepool {
                 if let processed = self.cropPipeline.process(sampleBuffer: boxedSample.buffer, config: config) {
+                    let freeMemMB = Int(os_proc_available_memory() / (1024 * 1024))
                     self.store.recordFrameStats(
                         processed: true,
                         inputW: processed.inputW,
                         inputH: processed.inputH,
-                        cropDesc: processed.cropDesc
+                        cropDesc: processed.cropDesc,
+                        cropMs: processed.cropMs,
+                        rawOrientation: processed.rawOrientation,
+                        freeMemMB: freeMemMB
                     )
-                    self.encoder.updateLatestPixelBuffer(processed.pixelBuffer)
+                    self.directEncoder.encode(
+                        pixelBuffer: processed.pixelBuffer,
+                        captureHostNanos: captureHostNanos,
+                        config: config
+                    )
+                    self.hlsEncoder.updateLatestPixelBuffer(processed.pixelBuffer)
                 } else {
                     self.store.recordFrameStats(
                         processed: false,

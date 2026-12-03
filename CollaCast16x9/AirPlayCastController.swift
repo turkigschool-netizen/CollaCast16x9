@@ -14,25 +14,25 @@ final class AirPlayCastController: ObservableObject {
 
         var label: String {
             switch self {
-            case .ultraLow: return "أسرع استجابة (0.25s)"
-            case .balanced: return "متوازن (0.35s)"
-            case .crisp: return "أقوى ثبات (0.50s)"
+            case .ultraLow: return "فوري (0.20s)"
+            case .balanced: return "متوازن (0.30s)"
+            case .crisp: return "أقوى ثبات (0.45s)"
             }
         }
 
         var segmentDuration: Double {
             switch self {
-            case .ultraLow: return 0.25
-            case .balanced: return 0.35
-            case .crisp: return 0.50
+            case .ultraLow: return 0.20
+            case .balanced: return 0.30
+            case .crisp: return 0.45
             }
         }
 
         var bitrateBps: Int {
             switch self {
-            case .ultraLow: return 5_500_000
-            case .balanced: return 4_800_000
-            case .crisp: return 6_500_000
+            case .ultraLow: return 8_500_000
+            case .balanced: return 7_000_000
+            case .crisp: return 10_000_000
             }
         }
     }
@@ -59,11 +59,12 @@ final class AirPlayCastController: ObservableObject {
 
     let player = AVPlayer()
 
-    private let configDefaultsKey = "CollaCast16x9.CropConfiguration.v3"
+    private let configDefaultsKey = "CollaCast16x9.CropConfiguration.v4"
     private let autoStopKey = "CollaCast16x9.AutoStopMinutes.v1"
     private var pollTimer: Timer?
     private var kvoAirPlayToken: NSKeyValueObservation?
     private var kvoItemStatusToken: NSKeyValueObservation?
+    private var extDisplayObserver: AnyCancellable?
     private var failedEndObserver: NSObjectProtocol?
     private var stalledObserver: NSObjectProtocol?
     private var lastPushedConfig: CropConfiguration?
@@ -74,8 +75,8 @@ final class AirPlayCastController: ObservableObject {
 
     var selectedProfile: LatencyProfile {
         get {
-            if config.segmentDurationSeconds <= 0.22 { return .ultraLow }
-            if config.segmentDurationSeconds <= 0.30 { return .balanced }
+            if config.segmentDurationSeconds <= 0.24 { return .ultraLow }
+            if config.segmentDurationSeconds <= 0.36 { return .balanced }
             return .crisp
         }
         set {
@@ -100,6 +101,14 @@ final class AirPlayCastController: ObservableObject {
 
         configurePlayerForBackgroundAirPlay()
         registerPlaybackObservers()
+
+        extDisplayObserver = ExternalDisplayState.shared.$isConnected
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.syncTransportMode()
+                }
+            }
+
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
             startPollingExtension()
         }
@@ -109,18 +118,13 @@ final class AirPlayCastController: ObservableObject {
         pollTimer?.invalidate()
         kvoAirPlayToken?.invalidate()
         kvoItemStatusToken?.invalidate()
+        extDisplayObserver?.cancel()
         if let failedEndObserver { NotificationCenter.default.removeObserver(failedEndObserver) }
         if let stalledObserver { NotificationCenter.default.removeObserver(stalledObserver) }
     }
 
     private func configurePlayerForBackgroundAirPlay() {
-        do {
-            let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .moviePlayback, options: [.mixWithOthers])
-            try session.setActive(true)
-        } catch {
-            errorMessage = "تنبيه AudioSession: \(error.localizedDescription)"
-        }
+        updateAudioSession(forExternalAirPlayVideo: false)
 
         player.allowsExternalPlayback = true
         player.usesExternalPlaybackWhileExternalScreenIsActive = true
@@ -131,8 +135,36 @@ final class AirPlayCastController: ObservableObject {
         kvoAirPlayToken = player.observe(\.isExternalPlaybackActive, options: [.initial, .new]) { [weak self] player, _ in
             let active = player.isExternalPlaybackActive
             Task { @MainActor [weak self] in
-                self?.isAirPlayActive = active
+                guard let self else { return }
+                self.isAirPlayActive = active
+                self.player.isMuted = !active
+                self.updateAudioSession(forExternalAirPlayVideo: active)
+                self.syncTransportMode()
             }
+        }
+    }
+
+    private func updateAudioSession(forExternalAirPlayVideo active: Bool) {
+        do {
+            let session = AVAudioSession.sharedInstance()
+            if active {
+                try session.setCategory(.playback, mode: .moviePlayback, policy: .longFormVideo, options: [])
+            } else {
+                try session.setCategory(.playback, mode: .moviePlayback, options: [.mixWithOthers])
+            }
+            try session.setActive(true)
+        } catch {
+            errorMessage = "تنبيه الصوت: \(error.localizedDescription)"
+        }
+    }
+
+    private func syncTransportMode() {
+        let shouldUseHLS = isAirPlayActive || !ExternalDisplayState.shared.isConnected
+        if config.hlsEnabled != shouldUseHLS {
+            config.hlsEnabled = shouldUseHLS
+        }
+        if !shouldUseHLS && isPlayerAttached {
+            detachPlayer()
         }
     }
 
@@ -193,6 +225,7 @@ final class AirPlayCastController: ObservableObject {
             if snap.isStreaming {
                 if !self.isExtensionActive {
                     self.broadcastStartedAt = Date()
+                    DirectStreamClient.shared.start(port: CropConfiguration.directStreamPort)
                 }
                 self.isExtensionActive = true
                 await checkPrivacyAutoStop()
@@ -200,7 +233,7 @@ final class AirPlayCastController: ObservableObject {
                 if self.lastPushedConfig != self.config {
                     await pushConfigToExtension()
                 }
-                if snap.segmentsGenerated >= 2 {
+                if config.hlsEnabled && snap.segmentsGenerated >= 1 {
                     attachPlayerIfNeeded(using: snap)
                     evaluatePlaybackHealth(using: snap)
                 }
@@ -231,7 +264,7 @@ final class AirPlayCastController: ObservableObject {
         if player.timeControlStatus == .waitingToPlayAtSpecifiedRate {
             if waitingSince == nil {
                 waitingSince = Date()
-            } else if let since = waitingSince, Date().timeIntervalSince(since) > 3.5, snap.segmentsGenerated >= 3 {
+            } else if let since = waitingSince, Date().timeIntervalSince(since) > 3.5, snap.segmentsGenerated >= 2 {
                 triggerAutoReconnectIfEligible()
             }
         } else {
@@ -247,7 +280,7 @@ final class AirPlayCastController: ObservableObject {
     }
 
     private func triggerAutoReconnectIfEligible() {
-        guard isExtensionActive, Date().timeIntervalSince(lastReconnectTime) >= 3.0 else {
+        guard isExtensionActive, config.hlsEnabled, Date().timeIntervalSince(lastReconnectTime) >= 3.0 else {
             return
         }
         lastReconnectTime = Date()
@@ -257,6 +290,9 @@ final class AirPlayCastController: ObservableObject {
     }
 
     private func handleExtensionOffline() {
+        if isExtensionActive {
+            DirectStreamClient.shared.stop()
+        }
         isExtensionActive = false
         broadcastStartedAt = nil
         remainingAutoStopSeconds = nil
@@ -285,7 +321,7 @@ final class AirPlayCastController: ObservableObject {
                 errorMessage = nil
             }
         } catch {
-            // Extension not started yet; config will auto-push as soon as broadcast begins.
+            // Extension not started yet; config pushes automatically when broadcast starts.
         }
     }
 
@@ -313,7 +349,7 @@ final class AirPlayCastController: ObservableObject {
         streamURLString = targetString
 
         let item = AVPlayerItem(url: url)
-        item.preferredForwardBufferDuration = max(0.35, config.segmentDurationSeconds * 1.8)
+        item.preferredForwardBufferDuration = max(0.35, config.segmentDurationSeconds * 2.0)
         item.canUseNetworkResourcesForLiveStreamingWhilePaused = true
 
         kvoItemStatusToken?.invalidate()
@@ -327,6 +363,7 @@ final class AirPlayCastController: ObservableObject {
         }
 
         player.replaceCurrentItem(with: item)
+        player.isMuted = !isAirPlayActive
         player.playImmediately(atRate: 1.0)
         isPlayerAttached = true
         errorMessage = nil
@@ -334,7 +371,7 @@ final class AirPlayCastController: ObservableObject {
 
     func reconnectPlayer() {
         detachPlayer()
-        if let snap = status, snap.isStreaming, snap.segmentsGenerated >= 2 {
+        if let snap = status, snap.isStreaming, config.hlsEnabled, snap.segmentsGenerated >= 1 {
             attachPlayerIfNeeded(using: snap)
         }
     }
@@ -351,7 +388,7 @@ final class AirPlayCastController: ObservableObject {
     func applyPresetTopBand() {
         config.normalizedX = 0.0
         config.normalizedWidth = 1.0
-        config.normalizedY = 0.035
+        config.normalizedY = 0.16
     }
 
     func applyPresetCenterBand() {

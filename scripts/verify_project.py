@@ -19,15 +19,19 @@ def verify_structure():
         "CollaCast16x9/Assets.xcassets/AppIcon.appiconset/Contents.json",
         "CollaCast16x9/Assets.xcassets/AppIcon.appiconset/AppIcon-1024.png",
         "Shared/CropConfiguration.swift",
+        "Shared/DirectFrameWireFormat.swift",
         "Shared/NetworkInterfaceHelper.swift",
         "CollaCast16x9/CollaCast16x9App.swift",
         "CollaCast16x9/AirPlayCastController.swift",
+        "CollaCast16x9/DirectStreamClient.swift",
+        "CollaCast16x9/ExternalDisplaySceneDelegate.swift",
         "CollaCast16x9/SystemPickers.swift",
         "CollaCast16x9/CalibrationGuideOverlay.swift",
         "CollaCast16x9/ContentView.swift",
         "CollaCast16x9/CollaCast16x9.entitlements",
         "CollaCastBroadcast/SampleHandler.swift",
         "CollaCastBroadcast/PixelCropPipeline.swift",
+        "CollaCastBroadcast/LiveH264StreamEncoder.swift",
         "CollaCastBroadcast/HLSSegmentEncoder.swift",
         "CollaCastBroadcast/HLSMemoryStore.swift",
         "CollaCastBroadcast/LocalHTTPServer.swift",
@@ -67,8 +71,10 @@ def verify_extension_safety_and_imports():
     assert_true("sessionBaseHostTime" in enc, "HLSSegmentEncoder.swift must normalize PTS relative to .zero")
     pipe = (ROOT / "CollaCastBroadcast/PixelCropPipeline.swift").read_text(encoding="utf-8")
     assert_true("kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange" in pipe, "PixelCropPipeline must use memory-efficient 420v buffers")
+    assert_true("destination.isFlipped = true" in pipe, "PixelCropPipeline must flip CIRenderDestination to top-left origin")
+    assert_true("CILanczosScaleTransform" in pipe, "PixelCropPipeline should use Lanczos scaling for sharp pen strokes")
     store = (ROOT / "CollaCastBroadcast/HLSMemoryStore.swift").read_text(encoding="utf-8")
-    assert_true("#EXT-X-INDEPENDENT-SEGMENTS" in store and "seg_\\(seg.index).m4s" in store, "HLSMemoryStore must emit independent IDR HLS segments")
+    assert_true("#EXT-X-INDEPENDENT-SEGMENTS" in store and "seg_\\(seg.msn).m4s" in store and "#EXT-X-PART:" in store, "HLSMemoryStore must emit independent LL-HLS parts and segments")
     srv = (ROOT / "CollaCastBroadcast/LocalHTTPServer.swift").read_text(encoding="utf-8")
     assert_true("keep-alive" in srv and "206 Partial Content" in srv, "LocalHTTPServer must support HTTP/1.1 keep-alive and Byte-Range requests")
     print("[PASS] Extension API safety, Swift imports, 420v memory pooling, IDR HLS & keep-alive verified.")
