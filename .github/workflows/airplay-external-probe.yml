@@ -1,0 +1,45 @@
+name: Build AirPlay external display experiment
+
+on:
+  push:
+    branches: [test/airplay-external-display]
+    paths:
+      - 'AirPlayProbe/**'
+      - '.github/workflows/airplay-external-probe.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 7
+    defaults:
+      run:
+        working-directory: AirPlayProbe
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen
+      - name: Build for the physical iPad
+        run: |
+          xcodegen generate
+          xcodebuild -project CollaCastAirPlayProbe.xcodeproj -scheme CollaCastAirPlayProbe \
+            -configuration Release -sdk iphoneos ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO build
+      - name: Package only the standalone experiment
+        run: |
+          APP="build/Build/Products/Release-iphoneos/CollaCastAirPlayProbe.app"
+          /usr/libexec/PlistBuddy -c 'Print :UIApplicationSceneManifest:UISceneConfigurations:UIWindowSceneSessionRoleExternalDisplayNonInteractive:0:UISceneDelegateClassName' "$APP/Info.plist" | grep -F '.ExternalSceneDelegate'
+          test ! -d "$APP/PlugIns"
+          mkdir Payload
+          cp -R "$APP" Payload/
+          zip -qry CollaCast-AirPlay-Probe.ipa Payload
+          shasum -a 256 CollaCast-AirPlay-Probe.ipa
+      - name: Publish separate test package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "airplay-probe-${{ github.run_id }}" CollaCast-AirPlay-Probe.ipa \
+            --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "CollaCast AirPlay external display experiment" \
+            --notes "Standalone physical-device diagnostic using a synthetic 16:9 pattern. Install beside CollaCast. Production releases are unaffected."
