@@ -1,54 +1,24 @@
 import Foundation
 
-/// Thread-safe in-memory LL-HLS ring buffer holding fMP4 init box (`ftyp+moov`), sub-second
-/// independent IDR partial segments (`#EXT-X-PART`), and combined parent segments (`seg_M.m4s`).
-/// Keeps <= 4 full parent segments (~3.2s window, <3.5 MB RAM) to minimize TV jitter while staying
-/// well inside ReplayKit's 50 MB extension cap.
+/// Stores independent fMP4 segments for the local HTTP/1.1 AirPlay stream.
 final class HLSMemoryStore: @unchecked Sendable {
-    struct Part {
-        let globalIndex: Int
-        let msn: Int
-        let partIndexInSegment: Int
+    private struct Segment {
+        let index: Int
         let duration: Double
         let data: Data
-    }
-
-    struct FullSegment {
-        let msn: Int
-        let duration: Double
-        let data: Data
-        let parts: [Part]
-        let hasDiscontinuityBefore: Bool
-    }
-
-    private struct PlaylistWaiter {
-        let id: UUID
-        let targetMsn: Int
-        let targetPart: Int?
-        let callback: @Sendable (String?) -> Void
-    }
-
-    private struct PartWaiter {
-        let id: UUID
-        let globalIndex: Int
-        let callback: @Sendable (Data?) -> Void
+        let initialization: Int
     }
 
     private let lock = NSLock()
-    private var initSegment: Data?
-    private var fullSegments: [FullSegment] = []
-    private var inProgressParts: [Part] = []
-    private let maxFullSegments = 4
-    private let maxPartRetentionSegments = 3
-
-    private var nextFullMsn = 1
-    private var nextPartGlobalIndex = 1
-    private var pendingDiscontinuity = false
+    private let maxSegments = 24
+    private var segments: [Segment] = []
+    private var initSegments: [Int: Data] = [:]
+    private var currentInitialization = 0
+    private var nextSequence = 1
 
     private var config: CropConfiguration = .default
     private var framesProcessed = 0
     private var framesDropped = 0
-    private var partsGeneratedCount = 0
     private var audioBuffersReceived = 0
     private var inputWidth = 0
     private var inputHeight = 0
@@ -65,9 +35,6 @@ final class HLSMemoryStore: @unchecked Sendable {
     private var freeMemoryMB = 0
     private var recentFrameTimestamps: [UInt64] = []
 
-    private var playlistWaiters: [PlaylistWaiter] = []
-    private var partWaiters: [PartWaiter] = []
-
     var onConfigChanged: ((CropConfiguration) -> Void)?
     var onStopRequested: (() -> Void)?
 
@@ -79,23 +46,12 @@ final class HLSMemoryStore: @unchecked Sendable {
         lock.lock()
         isStreaming = streaming
         if !streaming {
-            initSegment = nil
-            fullSegments.removeAll(keepingCapacity: false)
-            inProgressParts.removeAll(keepingCapacity: false)
-            nextFullMsn = 1
-            nextPartGlobalIndex = 1
-            partsGeneratedCount = 0
-            lastSegmentDuration = 0.0
-            pendingDiscontinuity = false
-            recentFrameTimestamps.removeAll(keepingCapacity: false)
-            let pWaiters = playlistWaiters
-            let cWaiters = partWaiters
-            playlistWaiters.removeAll()
-            partWaiters.removeAll()
-            lock.unlock()
-            for w in pWaiters { w.callback(nil) }
-            for w in cWaiters { w.callback(nil) }
-            return
+            segments.removeAll()
+            initSegments.removeAll()
+            currentInitialization = 0
+            nextSequence = 1
+            lastSegmentDuration = 0
+            recentFrameTimestamps.removeAll()
         }
         lock.unlock()
     }
@@ -114,12 +70,6 @@ final class HLSMemoryStore: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return config
-    }
-
-    func markDiscontinuity() {
-        lock.lock()
-        pendingDiscontinuity = true
-        lock.unlock()
     }
 
     func recordFrameStats(
@@ -174,180 +124,74 @@ final class HLSMemoryStore: @unchecked Sendable {
 
     func setInitSegment(_ data: Data) {
         lock.lock()
-        initSegment = data
-        lock.unlock()
+        defer { lock.unlock() }
+        guard isStreaming else { return }
+        // Each writer resets its timestamps and may also change the video format.
+        currentInitialization = (segments.last?.initialization ?? 0) + 1
+        initSegments[currentInitialization] = data
     }
 
-    func appendPartChunk(_ data: Data, duration: Double) {
-        var readyPlaylist: String?
-        var resolvedPlaylistWaiters: [PlaylistWaiter] = []
-        var resolvedPartWaiters: [(PartWaiter, Data)] = []
-
-        lock.lock()
-        guard isStreaming else {
-            lock.unlock()
-            return
-        }
-
-        let safeDuration = max(0.05, duration)
-        let partIndexInSeg = inProgressParts.count
-        let part = Part(
-            globalIndex: nextPartGlobalIndex,
-            msn: nextFullMsn,
-            partIndexInSegment: partIndexInSeg,
-            duration: safeDuration,
-            data: data
-        )
-        nextPartGlobalIndex += 1
-        partsGeneratedCount += 1
-        lastSegmentDuration = safeDuration
-        inProgressParts.append(part)
-
-        if inProgressParts.count >= CropConfiguration.partsPerFullSegment {
-            let combinedData = inProgressParts.reduce(into: Data()) { $0.append($1.data) }
-            let combinedDur = inProgressParts.reduce(0.0) { $0 + $1.duration }
-            let full = FullSegment(
-                msn: nextFullMsn,
-                duration: combinedDur,
-                data: combinedData,
-                parts: inProgressParts,
-                hasDiscontinuityBefore: pendingDiscontinuity
-            )
-            pendingDiscontinuity = false
-            fullSegments.append(full)
-            inProgressParts.removeAll(keepingCapacity: true)
-            nextFullMsn += 1
-
-            if fullSegments.count > maxFullSegments {
-                fullSegments.removeFirst(fullSegments.count - maxFullSegments)
-            }
-        }
-
-        // Resolve matching part preload waiters
-        var remainingPartWaiters: [PartWaiter] = []
-        for waiter in partWaiters {
-            if waiter.globalIndex == part.globalIndex {
-                resolvedPartWaiters.append((waiter, part.data))
-            } else if waiter.globalIndex < part.globalIndex, let found = findPartLocked(globalIndex: waiter.globalIndex) {
-                resolvedPartWaiters.append((waiter, found))
-            } else {
-                remainingPartWaiters.append(waiter)
-            }
-        }
-        partWaiters = remainingPartWaiters
-
-        // Resolve matching blocking playlist waiters
-        if let pl = buildPlaylistLocked() {
-            readyPlaylist = pl
-            var remainingPlWaiters: [PlaylistWaiter] = []
-            for waiter in playlistWaiters {
-                if isTargetSatisfiedLocked(targetMsn: waiter.targetMsn, targetPart: waiter.targetPart) {
-                    resolvedPlaylistWaiters.append(waiter)
-                } else {
-                    remainingPlWaiters.append(waiter)
-                }
-            }
-            playlistWaiters = remainingPlWaiters
-        }
-        lock.unlock()
-
-        for (waiter, bytes) in resolvedPartWaiters {
-            waiter.callback(bytes)
-        }
-        if let readyPlaylist {
-            for waiter in resolvedPlaylistWaiters {
-                waiter.callback(readyPlaylist)
-            }
-        }
-    }
-
-    func getInitSegment() -> Data? {
+    func appendSegment(_ data: Data, duration: Double) {
         lock.lock()
         defer { lock.unlock() }
-        return initSegment
+        guard isStreaming, initSegments[currentInitialization] != nil else { return }
+
+        let safeDuration = duration.isFinite && duration > 0 ? duration : config.segmentDurationSeconds
+        segments.append(Segment(
+            index: nextSequence, duration: safeDuration, data: data,
+            initialization: currentInitialization
+        ))
+        nextSequence += 1
+        lastSegmentDuration = safeDuration
+
+        if segments.count > maxSegments {
+            segments.removeFirst(segments.count - maxSegments)
+            if let first = segments.first {
+                initSegments = initSegments.filter { $0.key >= first.initialization }
+            }
+        }
+    }
+
+    func getInitSegment(index: Int) -> Data? {
+        lock.lock()
+        defer { lock.unlock() }
+        return initSegments[index]
     }
 
     func getSegment(index: Int) -> Data? {
         lock.lock()
         defer { lock.unlock() }
-        return fullSegments.first(where: { $0.msn == index })?.data
-    }
-
-    func getPart(globalIndex: Int) -> Data? {
-        lock.lock()
-        defer { lock.unlock() }
-        return findPartLocked(globalIndex: globalIndex)
+        return segments.first(where: { $0.index == index })?.data
     }
 
     func buildPlaylist() -> String? {
         lock.lock()
         defer { lock.unlock() }
-        return buildPlaylistLocked()
-    }
+        guard segments.count >= CropConfiguration.minimumHLSSegments, let first = segments.first else { return nil }
 
-    func waitForPlaylist(
-        targetMsn: Int,
-        targetPart: Int?,
-        timeoutSeconds: Double = 1.5,
-        completion: @escaping @Sendable (String?) -> Void
-    ) {
-        lock.lock()
-        if !isStreaming {
-            lock.unlock()
-            completion(nil)
-            return
+        // A fixed target duration keeps AVPlayer from rejecting a live playlist reload.
+        var lines = [
+            "#EXTM3U",
+            "#EXT-X-VERSION:7",
+            "#EXT-X-TARGETDURATION:1",
+            "#EXT-X-INDEPENDENT-SEGMENTS",
+            "#EXT-X-MEDIA-SEQUENCE:\(first.index)",
+            "#EXT-X-DISCONTINUITY-SEQUENCE:\(first.initialization - 1)",
+            "#EXT-X-MAP:URI=\"init_\(first.initialization).mp4\""
+        ]
+        var initialization = first.initialization
+        for segment in segments {
+            if segment.initialization != initialization {
+                initialization = segment.initialization
+                lines.append("#EXT-X-DISCONTINUITY")
+                lines.append("#EXT-X-MAP:URI=\"init_\(initialization).mp4\"")
+            }
+            lines.append(String(
+                format: "#EXTINF:%.6f,", locale: Locale(identifier: "en_US_POSIX"), arguments: [segment.duration]
+            ))
+            lines.append("seg_\(segment.index).m4s")
         }
-        if let pl = buildPlaylistLocked(), isTargetSatisfiedLocked(targetMsn: targetMsn, targetPart: targetPart) {
-            lock.unlock()
-            completion(pl)
-            return
-        }
-
-        let waiterId = UUID()
-        playlistWaiters.append(PlaylistWaiter(id: waiterId, targetMsn: targetMsn, targetPart: targetPart, callback: completion))
-        lock.unlock()
-
-        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + timeoutSeconds) { [weak self] in
-            guard let self else { return }
-            self.lock.lock()
-            let idx = self.playlistWaiters.firstIndex { $0.id == waiterId }
-            let waiter = idx.map { self.playlistWaiters.remove(at: $0) }
-            let fallback = self.buildPlaylistLocked()
-            self.lock.unlock()
-            waiter?.callback(fallback)
-        }
-    }
-
-    func waitForPart(
-        globalIndex: Int,
-        timeoutSeconds: Double = 1.5,
-        completion: @escaping @Sendable (Data?) -> Void
-    ) {
-        lock.lock()
-        if let existing = findPartLocked(globalIndex: globalIndex) {
-            lock.unlock()
-            completion(existing)
-            return
-        }
-        if !isStreaming || globalIndex < max(1, nextPartGlobalIndex - 16) {
-            lock.unlock()
-            completion(nil)
-            return
-        }
-
-        let waiterId = UUID()
-        partWaiters.append(PartWaiter(id: waiterId, globalIndex: globalIndex, callback: completion))
-        lock.unlock()
-
-        DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + timeoutSeconds) { [weak self] in
-            guard let self else { return }
-            self.lock.lock()
-            let idx = self.partWaiters.firstIndex { $0.id == waiterId }
-            let waiter = idx.map { self.partWaiters.remove(at: $0) }
-            let lateData = self.findPartLocked(globalIndex: globalIndex)
-            self.lock.unlock()
-            waiter?.callback(lateData)
-        }
+        return lines.joined(separator: "\n") + "\n"
     }
 
     func snapshot() -> StreamStatusSnapshot {
@@ -356,8 +200,8 @@ final class HLSMemoryStore: @unchecked Sendable {
             isStreaming: isStreaming,
             activePort: activePort,
             lanIPv4: NetworkInterfaceHelper.currentWiFiIPv4Address(),
-            segmentsGenerated: max(0, nextFullMsn - 1),
-            partsGenerated: partsGeneratedCount,
+            segmentsGenerated: nextSequence - 1,
+            partsGenerated: nextSequence - 1,
             framesProcessed: framesProcessed,
             framesDropped: framesDropped,
             inputWidth: inputWidth,
@@ -376,84 +220,5 @@ final class HLSMemoryStore: @unchecked Sendable {
         )
         lock.unlock()
         return snap
-    }
-
-    // MARK: - Private Locked Helpers
-
-    private func findPartLocked(globalIndex: Int) -> Data? {
-        if let p = inProgressParts.first(where: { $0.globalIndex == globalIndex }) {
-            return p.data
-        }
-        for seg in fullSegments {
-            if let p = seg.parts.first(where: { $0.globalIndex == globalIndex }) {
-                return p.data
-            }
-        }
-        return nil
-    }
-
-    private func isTargetSatisfiedLocked(targetMsn: Int, targetPart: Int?) -> Bool {
-        if nextFullMsn > targetMsn {
-            return true
-        }
-        if nextFullMsn == targetMsn {
-            let wantedPart = targetPart ?? 0
-            return inProgressParts.contains { $0.partIndexInSegment >= wantedPart }
-        }
-        return false
-    }
-
-    private func buildPlaylistLocked() -> String? {
-        guard initSegment != nil, fullSegments.count >= 1, let firstFull = fullSegments.first else {
-            return nil
-        }
-
-        let partRetentionStartIdx = max(0, fullSegments.count - maxPartRetentionSegments)
-        var maxPartDur = config.segmentDurationSeconds
-        for idx in partRetentionStartIdx..<fullSegments.count {
-            for p in fullSegments[idx].parts {
-                maxPartDur = max(maxPartDur, p.duration)
-            }
-        }
-        for p in inProgressParts {
-            maxPartDur = max(maxPartDur, p.duration)
-        }
-
-        let partTarget = max(0.15, ceil(maxPartDur * 1000.0) / 1000.0 + 0.025)
-        let partHoldBack = max(0.35, partTarget * 2.15)
-        let maxFullDur = fullSegments.map(\.duration).max() ?? 1.0
-        let targetDuration = max(1, Int(ceil(max(maxFullDur, partTarget))))
-
-        var lines: [String] = [
-            "#EXTM3U",
-            "#EXT-X-VERSION:7",
-            "#EXT-X-TARGETDURATION:\(targetDuration)",
-            String(format: "#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES,PART-HOLD-BACK=%.3f", partHoldBack),
-            String(format: "#EXT-X-PART-INF:PART-TARGET=%.6f", partTarget),
-            String(format: "#EXT-X-START:TIME-OFFSET=-%.3f,PRECISE=YES", min(0.60, partHoldBack)),
-            "#EXT-X-INDEPENDENT-SEGMENTS",
-            "#EXT-X-MEDIA-SEQUENCE:\(firstFull.msn)",
-            "#EXT-X-MAP:URI=\"init.mp4\""
-        ]
-
-        for (idx, seg) in fullSegments.enumerated() {
-            if seg.hasDiscontinuityBefore {
-                lines.append("#EXT-X-DISCONTINUITY")
-            }
-            if idx >= partRetentionStartIdx {
-                for p in seg.parts {
-                    lines.append(String(format: "#EXT-X-PART:DURATION=%.6f,URI=\"part_%d.m4s\",INDEPENDENT=YES", p.duration, p.globalIndex))
-                }
-            }
-            lines.append(String(format: "#EXTINF:%.6f,", seg.duration))
-            lines.append("seg_\(seg.msn).m4s")
-        }
-
-        for p in inProgressParts {
-            lines.append(String(format: "#EXT-X-PART:DURATION=%.6f,URI=\"part_%d.m4s\",INDEPENDENT=YES", p.duration, p.globalIndex))
-        }
-
-        lines.append("#EXT-X-PRELOAD-HINT:TYPE=PART,URI=\"part_\(nextPartGlobalIndex).m4s\"")
-        return lines.joined(separator: "\n") + "\n"
     }
 }

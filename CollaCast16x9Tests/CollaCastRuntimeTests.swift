@@ -56,7 +56,7 @@ final class CollaCastRuntimeTests: XCTestCase {
                     XCTAssertLessThanOrEqual(topLeft.maxY, size.height + 0.01)
 
                     let ratio = topLeft.width / topLeft.height
-                    XCTAssertEqual(ratio, 16.0 / 9.0, accuracy: 0.015, "\(label): aspect ratio mismatch")
+                    XCTAssertEqual(ratio, 16.0 / 9.0, accuracy: 0.000001, "\(label): aspect ratio mismatch")
                     XCTAssertEqual(ciRect.width, topLeft.width, accuracy: 0.01)
                     XCTAssertEqual(ciRect.height, topLeft.height, accuracy: 0.01)
                     XCTAssertEqual(ciRect.minY, size.height - topLeft.maxY, accuracy: 0.01)
@@ -98,7 +98,7 @@ final class CollaCastRuntimeTests: XCTestCase {
         XCTAssertGreaterThan(rBottomY, 180, "rotate180 override should flip bottom->top")
     }
 
-    func testLLHLSPlaylistBlockingReloadAndRangeRequests() async throws {
+    func testHLSPlaylistAndRangeRequests() async throws {
         let store = HLSMemoryStore(port: 0)
         let server = LocalHTTPServer(port: 0, store: store)
         try server.start(waitUntilReady: 3.0)
@@ -110,47 +110,35 @@ final class CollaCastRuntimeTests: XCTestCase {
         store.setStreaming(true)
         store.setInitSegment(Data("ftypTESTmoov".utf8))
 
-        // Until first parent segment completes (4 parts), /live.m3u8 returns 503
-        store.appendPartChunk(Data("PART_1".utf8), duration: 0.20)
-        store.appendPartChunk(Data("PART_2".utf8), duration: 0.20)
-        store.appendPartChunk(Data("PART_3".utf8), duration: 0.20)
+        for _ in 1..<CropConfiguration.minimumHLSSegments {
+            store.appendSegment(Data("segment".utf8), duration: 0.20)
+        }
         let (_, earlyResp) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(port)/live.m3u8")!)
         XCTAssertEqual((earlyResp as? HTTPURLResponse)?.statusCode, 503)
-
-        // 4th part completes seg_1.m4s
-        store.appendPartChunk(Data("PART_4_LONGDATA".utf8), duration: 0.20)
-        store.appendPartChunk(Data("PART_5".utf8), duration: 0.20)
+        store.appendSegment(Data("SEGMENT_4".utf8), duration: 0.20)
 
         let (plData, plResp) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(port)/live.m3u8")!)
         let httpPl = try XCTUnwrap(plResp as? HTTPURLResponse)
         XCTAssertEqual(httpPl.statusCode, 200)
         let plText = String(decoding: plData, as: UTF8.self)
         XCTAssertTrue(plText.contains("#EXT-X-VERSION:7"))
-        XCTAssertTrue(plText.contains("#EXT-X-SERVER-CONTROL:CAN-BLOCK-RELOAD=YES"))
-        XCTAssertTrue(plText.contains("#EXT-X-PART-INF:PART-TARGET="))
-        XCTAssertTrue(plText.contains("#EXT-X-START:TIME-OFFSET=-"))
-        XCTAssertTrue(plText.contains("#EXT-X-PART:DURATION="))
-        XCTAssertTrue(plText.contains("#EXT-X-PRELOAD-HINT:TYPE=PART,URI=\"part_6.m4s\""))
-        XCTAssertTrue(plText.contains("seg_1.m4s"))
+        XCTAssertTrue(plText.contains("#EXT-X-TARGETDURATION:1"))
+        XCTAssertTrue(plText.contains("#EXT-X-MAP:URI=\"init_1.mp4\""))
+        XCTAssertTrue(plText.contains("seg_4.m4s"))
+        XCTAssertFalse(plText.contains("#EXT-X-PART"))
 
-        // Byte-Range 206 Partial Content on parent segment
-        var rangeReq = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/seg_1.m4s")!)
-        rangeReq.setValue("bytes=0-5", forHTTPHeaderField: "Range")
+        var rangeReq = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/seg_4.m4s")!)
+        rangeReq.setValue("bytes=0-6", forHTTPHeaderField: "Range")
         let (rangeData, rangeResp) = try await URLSession.shared.data(for: rangeReq)
         XCTAssertEqual((rangeResp as? HTTPURLResponse)?.statusCode, 206)
-        XCTAssertEqual(String(decoding: rangeData, as: UTF8.self), "PART_1")
+        XCTAssertEqual(String(decoding: rangeData, as: UTF8.self), "SEGMENT")
 
-        // Blocking reload test: request msn=2 part=1 while only part=0 exists, then publish part_6 asynchronously
-        let blockingTask = Task { () -> (String, Int) in
-            let url = URL(string: "http://127.0.0.1:\(port)/live.m3u8?_HLS_msn=2&_HLS_part=1")!
-            let (d, r) = try await URLSession.shared.data(from: url)
-            return (String(decoding: d, as: UTF8.self), (r as? HTTPURLResponse)?.statusCode ?? 0)
-        }
-        try await Task.sleep(nanoseconds: 120_000_000)
-        store.appendPartChunk(Data("PART_6_LIVE".utf8), duration: 0.20)
-        let (blockedBody, blockedCode) = try await blockingTask.value
-        XCTAssertEqual(blockedCode, 200)
-        XCTAssertTrue(blockedBody.contains("part_6.m4s"))
+        store.setInitSegment(Data("second init".utf8))
+        store.appendSegment(Data("SEGMENT_5".utf8), duration: 0.20)
+        let updatedPlaylist = try XCTUnwrap(store.buildPlaylist())
+        XCTAssertTrue(updatedPlaylist.contains("#EXT-X-DISCONTINUITY\n#EXT-X-MAP:URI=\"init_2.mp4\""))
+        XCTAssertEqual(store.getInitSegment(index: 1), Data("ftypTESTmoov".utf8))
+        XCTAssertEqual(store.getInitSegment(index: 2), Data("second init".utf8))
 
         // /config + /status roundtrip
         var updatedCfg = CropConfiguration.default
@@ -164,7 +152,7 @@ final class CollaCastRuntimeTests: XCTestCase {
 
         let (statusData, _) = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:\(port)/status")!)
         let snap = try JSONDecoder().decode(StreamStatusSnapshot.self, from: statusData)
-        XCTAssertEqual(snap.partsGenerated, 6)
+        XCTAssertEqual(snap.segmentsGenerated, 5)
         XCTAssertEqual(snap.outputWidth, 1280)
     }
 
@@ -249,6 +237,7 @@ final class CollaCastRuntimeTests: XCTestCase {
 
         let encoder = HLSSegmentEncoder(store: store)
         encoder.start()
+        defer { encoder.stop() }
 
         let pipeline = PixelCropPipeline()
         let prebuiltCropped: [CVPixelBuffer] = try [60, 140, 210].map { shade in
@@ -263,18 +252,19 @@ final class CollaCastRuntimeTests: XCTestCase {
                 try? await Task.sleep(nanoseconds: 40_000_000)
             }
         }
+        defer { feedTask.cancel() }
 
         let readyDeadline = Date().addingTimeInterval(8.0)
         var initialPlaylist: String?
         while Date() < readyDeadline {
-            if let pl = store.buildPlaylist(), store.snapshot().segmentsGenerated >= 1 {
+            if let pl = store.buildPlaylist(), store.snapshot().segmentsGenerated >= CropConfiguration.minimumHLSSegments {
                 initialPlaylist = pl
                 break
             }
             try await Task.sleep(nanoseconds: 100_000_000)
         }
 
-        let initData = try XCTUnwrap(store.getInitSegment(), "Missing init.mp4")
+        let initData = try XCTUnwrap(store.getInitSegment(index: 1), "Missing init.mp4")
         XCTAssertTrue(containsBox(initData, fourCC: "ftyp"), "init.mp4 missing ftyp")
         XCTAssertTrue(containsBox(initData, fourCC: "moov"), "init.mp4 missing moov")
 
@@ -316,7 +306,6 @@ final class CollaCastRuntimeTests: XCTestCase {
         _ = await feedTask.result
         player.pause()
         player.replaceCurrentItem(with: nil)
-        await encoder.stopAsync()
 
         XCTAssertNil(item.error, "AVPlayerItem error: \(String(describing: item.error)) | \(diagnosticSummary)")
         XCTAssertTrue(becamePlaying, "AVPlayer did not advance playback | \(diagnosticSummary)")

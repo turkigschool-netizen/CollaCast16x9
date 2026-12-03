@@ -31,6 +31,7 @@ final class DirectStreamClient: ObservableObject {
     private var shouldBeActive = false
     private var targetPort: UInt16 = CropConfiguration.directStreamPort
     private var recentReceiveNanos: [UInt64] = []
+    private var lastMetricsUpdateNanos: UInt64 = 0
 
     private init() {}
 
@@ -61,13 +62,12 @@ final class DirectStreamClient: ObservableObject {
         ipcLatencyMs = 0
         directFPS = 0
         recentReceiveNanos.removeAll()
+        lastMetricsUpdateNanos = 0
         hasKeyframe = false
         formatDesc = nil
-        netQueue.async { [weak self] in
-            self?.connection?.cancel()
-            self?.connection = nil
-            self?.rxBuffer.removeAll()
-        }
+        connection?.cancel()
+        connection = nil
+        rxBuffer.removeAll()
         flushAllLayers()
     }
 
@@ -79,70 +79,55 @@ final class DirectStreamClient: ObservableObject {
     }
 
     private func connect() {
-        let portVal = targetPort
-        netQueue.async { [weak self] in
-            guard let self else { return }
-            self.connection?.cancel()
-            self.rxBuffer.removeAll()
-
-            guard let nwPort = NWEndpoint.Port(rawValue: portVal) else { return }
-            let params = NWParameters.tcp
-            let tcpOptions = params.defaultProtocolStack.transportProtocol as? NWProtocolTCP.Options
-            tcpOptions?.noDelay = true
-            let conn = NWConnection(host: NWEndpoint.Host("127.0.0.1"), port: nwPort, using: params)
-            self.connection = conn
-
-            conn.stateUpdateHandler = { [weak self] state in
-                guard let self else { return }
+        guard shouldBeActive, connection == nil,
+              let port = NWEndpoint.Port(rawValue: targetPort) else { return }
+        let params = NWParameters.tcp
+        (params.defaultProtocolStack.transportProtocol as? NWProtocolTCP.Options)?.noDelay = true
+        let conn = NWConnection(host: "127.0.0.1", port: port, using: params)
+        connection = conn
+        conn.stateUpdateHandler = { [weak self, weak conn] state in
+            Task { @MainActor in
+                guard let self, let conn, self.connection === conn else { return }
                 switch state {
                 case .ready:
-                    Task { @MainActor in
-                        self.isConnected = true
-                        self.hasKeyframe = false
-                    }
+                    self.isConnected = true
                     self.receiveLoop(on: conn)
-                case .failed, .cancelled:
-                    Task { @MainActor in
-                        self.isConnected = false
-                        self.isReceivingFrames = false
-                        guard self.shouldBeActive else { return }
-                        try? await Task.sleep(nanoseconds: 400_000_000)
-                        if self.shouldBeActive {
-                            self.connect()
-                        }
-                    }
+                case .waiting, .failed, .cancelled:
+                    self.connection = nil
+                    conn.cancel()
+                    self.rxBuffer.removeAll()
+                    self.hasKeyframe = false
+                    self.formatDesc = nil
+                    self.isConnected = false
+                    self.isReceivingFrames = false
+                    self.flushAllLayers()
+                    try? await Task.sleep(nanoseconds: 400_000_000)
+                    self.connect()
                 default:
                     break
                 }
             }
-            conn.start(queue: self.netQueue)
         }
+        conn.start(queue: netQueue)
     }
 
     private func receiveLoop(on conn: NWConnection) {
-        conn.receive(minimumIncompleteLength: 1, maximumLength: 262_144) { [weak self] data, _, isComplete, error in
-            guard let self else { return }
-            if let data, !data.isEmpty {
-                self.rxBuffer.append(data)
-                var popped: [DirectFrameWireFormat.Packet] = []
-                while let pkt = DirectFrameWireFormat.tryPopPacket(from: &self.rxBuffer) {
-                    popped.append(pkt)
-                }
-                if !popped.isEmpty {
+        conn.receive(minimumIncompleteLength: 1, maximumLength: 262_144) { [weak self, weak conn] data, _, isComplete, error in
+            Task { @MainActor in
+                guard let self, let conn, self.connection === conn else { return }
+                if let data, !data.isEmpty {
+                    self.rxBuffer.append(data)
                     let rxNanos = DispatchTime.now().uptimeNanoseconds
-                    Task { @MainActor in
-                        for pkt in popped {
-                            self.handlePacket(pkt, receivedAtNanos: rxNanos)
-                        }
+                    while let packet = DirectFrameWireFormat.tryPopPacket(from: &self.rxBuffer) {
+                        self.handlePacket(packet, receivedAtNanos: rxNanos)
                     }
                 }
+                if isComplete || error != nil {
+                    conn.cancel()
+                } else {
+                    self.receiveLoop(on: conn)
+                }
             }
-
-            if isComplete || error != nil {
-                conn.cancel()
-                return
-            }
-            self.receiveLoop(on: conn)
         }
     }
 
@@ -187,10 +172,13 @@ final class DirectStreamClient: ObservableObject {
 
         enqueueSampleBuffer(sampleBuffer)
 
-        isReceivingFrames = true
-        videoResolutionDesc = "\(packet.width)×\(packet.height)"
+        if !isReceivingFrames { isReceivingFrames = true }
 
         recentReceiveNanos.append(receivedAtNanos)
+        if receivedAtNanos - lastMetricsUpdateNanos < 250_000_000 { return }
+        lastMetricsUpdateNanos = receivedAtNanos
+        let resolution = "\(packet.width)×\(packet.height)"
+        if videoResolutionDesc != resolution { videoResolutionDesc = resolution }
         let cutoff = receivedAtNanos > 1_000_000_000 ? receivedAtNanos - 1_000_000_000 : 0
         recentReceiveNanos.removeAll { $0 < cutoff }
         directFPS = Double(recentReceiveNanos.count)

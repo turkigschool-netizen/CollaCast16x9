@@ -4,7 +4,7 @@ import CoreMedia
 import CoreVideo
 import UniformTypeIdentifiers
 
-/// Hardware H.264 + Live App Audio / Silent AAC fragmented MP4 LL-HLS encoder (`mpeg4AppleHLS`).
+/// Encodes independent H.264/AAC fMP4 segments for local AirPlay Video playback.
 /// Accepts real `RPSampleBufferType.audioApp` PCM (handling Big/Little-Endian conversion seamlessly)
 /// and falls back to silent AAC heartbeat frames during quiet periods so AirPlay never stalls.
 final class HLSSegmentEncoder: NSObject, AVAssetWriterDelegate {
@@ -62,14 +62,6 @@ final class HLSSegmentEncoder: NSObject, AVAssetWriterDelegate {
         }
     }
 
-    func stopAsync() async {
-        await withCheckedContinuation { cont in
-            stop {
-                cont.resume()
-            }
-        }
-    }
-
     func reconfigureIfNeeded(config: CropConfiguration) {
         encodeQueue.async { [weak self] in
             guard let self, !self.isStopped else { return }
@@ -91,9 +83,6 @@ final class HLSSegmentEncoder: NSObject, AVAssetWriterDelegate {
 
             if needsWriterReset {
                 self.activeConfig = config
-                if !writerInactive {
-                    self.store.markDiscontinuity()
-                }
                 self.heartbeatTimer?.cancel()
                 self.heartbeatTimer = nil
                 self.tearDownWriter { [weak self] in
@@ -192,6 +181,11 @@ final class HLSSegmentEncoder: NSObject, AVAssetWriterDelegate {
             AVVideoCodecKey: AVVideoCodecType.h264,
             AVVideoWidthKey: outW,
             AVVideoHeightKey: outH,
+            AVVideoColorPropertiesKey: [
+                AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
+                AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+                AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2
+            ],
             AVVideoCompressionPropertiesKey: [
                 AVVideoAverageBitRateKey: config.bitrateBps,
                 AVVideoMaxKeyFrameIntervalKey: keyFrameCount,
@@ -260,6 +254,7 @@ final class HLSSegmentEncoder: NSObject, AVAssetWriterDelegate {
             vIn?.markAsFinished()
             aIn?.markAsFinished()
         }
+        w.delegate = nil
         w.cancelWriting()
         completion?()
     }
@@ -484,8 +479,8 @@ final class HLSSegmentEncoder: NSObject, AVAssetWriterDelegate {
         case .separable:
             let videoTrackDur = segmentReport?.trackReports
                 .first(where: { $0.mediaType == .video })?
-                .duration.seconds ?? activeConfig.segmentDurationSeconds
-            store.appendPartChunk(segmentData, duration: videoTrackDur)
+                .duration.seconds ?? store.currentConfig().segmentDurationSeconds
+            store.appendSegment(segmentData, duration: videoTrackDur)
         @unknown default:
             break
         }

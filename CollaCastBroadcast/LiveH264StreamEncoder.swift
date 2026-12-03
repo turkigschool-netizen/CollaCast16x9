@@ -12,7 +12,8 @@ final class LiveH264StreamEncoder: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.collacast.directstream", qos: .userInteractive)
     private var listener: NWListener?
     private var clients: [ObjectIdentifier: NWConnection] = [:]
-    private var inFlightSends: [ObjectIdentifier: Bool] = [:]
+    private var inFlightSends: Set<ObjectIdentifier> = []
+    private var clientsWaitingForKeyframe: Set<ObjectIdentifier> = []
 
     private var session: VTCompressionSession?
     private var currentWidth: Int32 = 0
@@ -112,6 +113,7 @@ final class LiveH264StreamEncoder: @unchecked Sendable {
             }
             self.clients.removeAll()
             self.inFlightSends.removeAll()
+            self.clientsWaitingForKeyframe.removeAll()
             self.onClientCountChanged?(0)
             self.listener?.cancel()
             self.listener = nil
@@ -167,7 +169,7 @@ final class LiveH264StreamEncoder: @unchecked Sendable {
     private func acceptClient(_ conn: NWConnection) {
         let key = ObjectIdentifier(conn)
         clients[key] = conn
-        inFlightSends[key] = false
+        clientsWaitingForKeyframe.insert(key)
         forceNextKeyframe = true
         onClientCountChanged?(clients.count)
 
@@ -210,7 +212,8 @@ final class LiveH264StreamEncoder: @unchecked Sendable {
 
     private func removeClient(key: ObjectIdentifier) {
         clients.removeValue(forKey: key)
-        inFlightSends.removeValue(forKey: key)
+        inFlightSends.remove(key)
+        clientsWaitingForKeyframe.remove(key)
         onClientCountChanged?(clients.count)
         if clients.isEmpty {
             tearDownSession()
@@ -257,17 +260,14 @@ final class LiveH264StreamEncoder: @unchecked Sendable {
             compressionSessionOut: &createdSession
         )
 
-        // Fallback cleanly on non-hardware simulators (e.g. macos-15-intel CI runner).
+        // Let VideoToolbox choose a software encoder when low-latency hardware is unavailable.
         if status != noErr || createdSession == nil {
-            let fallbackSpec: [CFString: Any] = [
-                kVTVideoEncoderSpecification_EnableLowLatencyRateControl: true
-            ]
             status = VTCompressionSessionCreate(
                 allocator: kCFAllocatorDefault,
                 width: width,
                 height: height,
                 codecType: kCMVideoCodecType_H264,
-                encoderSpecification: fallbackSpec as CFDictionary,
+                encoderSpecification: nil,
                 imageBufferAttributes: nil,
                 compressedDataAllocator: nil,
                 outputCallback: outputCallback,
@@ -349,12 +349,10 @@ final class LiveH264StreamEncoder: @unchecked Sendable {
         }
         guard copyStatus == kCMBlockBufferNoErr else { return }
 
-        var isKeyframe = false
-        if let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[CFString: Any]],
-           let first = attachments.first {
-            let notSync = (first[kCMSampleAttachmentKey_NotSync] as? Bool) ?? false
-            isKeyframe = !notSync
-        }
+        let attachments = CMSampleBufferGetSampleAttachmentsArray(
+            sampleBuffer, createIfNecessary: false
+        ) as? [[CFString: Any]]
+        let isKeyframe = !(attachments?.first?[kCMSampleAttachmentKey_NotSync] as? Bool ?? false)
 
         var spsData: Data?
         var ppsData: Data?
@@ -393,17 +391,27 @@ final class LiveH264StreamEncoder: @unchecked Sendable {
 
     private func broadcastWireData(_ wireData: Data, isKeyframe: Bool) {
         for (key, conn) in clients {
-            // Skip non-keyframes if TCP consumer already has an in-flight write to avoid buffer bloat.
-            if !isKeyframe && (inFlightSends[key] ?? false) {
+            if inFlightSends.contains(key) {
+                clientsWaitingForKeyframe.insert(key)
                 continue
             }
-            inFlightSends[key] = true
+            if clientsWaitingForKeyframe.contains(key) && !isKeyframe {
+                forceNextKeyframe = true
+                continue
+            }
+            if isKeyframe {
+                clientsWaitingForKeyframe.remove(key)
+            }
+            inFlightSends.insert(key)
             conn.send(content: wireData, completion: .contentProcessed { [weak self] err in
                 self?.queue.async {
-                    self?.inFlightSends[key] = false
+                    guard let self, self.clients[key] === conn else { return }
+                    self.inFlightSends.remove(key)
                     if err != nil {
-                        self?.removeClient(key: key)
+                        self.removeClient(key: key)
                         conn.cancel()
+                    } else if self.clientsWaitingForKeyframe.contains(key) {
+                        self.forceNextKeyframe = true
                     }
                 }
             })

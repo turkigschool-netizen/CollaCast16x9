@@ -53,6 +53,7 @@ jobs:
             -sdk iphoneos \
             ARCHS=arm64 \
             ONLY_ACTIVE_ARCH=NO \
+            CURRENT_PROJECT_VERSION="${{ github.run_number }}" \
             -derivedDataPath build \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
@@ -120,7 +121,8 @@ jobs:
           echo "download_url=$DL_URL" >> "$GITHUB_OUTPUT"
 
   simulator-tests:
-    runs-on: macos-15-intel
+    runs-on: macos-15
+    timeout-minutes: 18
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -131,10 +133,11 @@ jobs:
       - name: Generate Xcode project
         run: xcodegen generate
 
-      - name: Run necessary runtime XCTest checks on iPad Simulator
-        timeout-minutes: 10
+      - name: Select and start the iPad simulator
+        timeout-minutes: 2
         run: |
-          export SIM_UDID=$(python3 -c '
+          xcodebuild -version
+          SIM_UDID=$(python3 -c '
           import json, subprocess
           data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"]))
           candidates = []
@@ -150,40 +153,37 @@ jobs:
           print(f"{candidates[0][2]}")
           ')
           echo "Using Simulator UDID: $SIM_UDID"
-          python3 -u -c '
-          import subprocess, sys, os, signal
-          cmd = [
-              "xcodebuild",
-              "-project", "CollaCast16x9.xcodeproj",
-              "-scheme", "CollaCast16x9",
-              "-configuration", "Debug",
-              "-destination", "id=" + os.environ["SIM_UDID"],
-              "-derivedDataPath", "build-sim",
-              "-parallel-testing-enabled", "NO",
-              "-test-timeouts-enabled", "YES",
-              "-default-test-execution-time-allowance", "35",
-              "-maximum-test-execution-time-allowance", "45",
-              "-only-testing:CollaCast16x9Tests/CollaCastRuntimeTests/testPixelCropPipelineUprightAndOrientations",
-              "-only-testing:CollaCast16x9Tests/CollaCastRuntimeTests/testLLHLSPlaylistBlockingReloadAndRangeRequests",
-              "-only-testing:CollaCast16x9Tests/CollaCastRuntimeTests/testLiveDirectH264StreamEncoderLatency",
-              "-only-testing:CollaCast16x9Tests/CollaCastRuntimeTests/testLiveEncoderToLocalHTTPToAVPlayerEndToEnd",
-              "CODE_SIGN_IDENTITY=",
-              "CODE_SIGNING_REQUIRED=NO",
-              "CODE_SIGNING_ALLOWED=NO",
-              "test"
-          ]
-          proc = subprocess.Popen(cmd, start_new_session=True)
-          try:
-              rc = proc.wait(timeout=540)
-              sys.exit(rc)
-          except subprocess.TimeoutExpired:
-              print("ERROR: xcodebuild test timed out after 540s", flush=True)
-              try:
-                  os.killpg(proc.pid, signal.SIGKILL)
-              except Exception:
-                  proc.kill()
-              sys.exit(124)
-          '
+          echo "SIM_UDID=$SIM_UDID" >> "$GITHUB_ENV"
+          xcrun simctl boot "$SIM_UDID"
+
+      - name: Compile runtime tests while the simulator boots
+        timeout-minutes: 6
+        run: |
+          xcodebuild -project CollaCast16x9.xcodeproj -scheme CollaCastRuntime \
+            -configuration Debug -destination "platform=iOS Simulator,id=$SIM_UDID" \
+            -derivedDataPath build-sim CODE_SIGNING_ALLOWED=NO build-for-testing
+
+      - name: Wait for the simulator to finish booting
+        timeout-minutes: 3
+        run: xcrun simctl bootstatus "$SIM_UDID"
+
+      - name: Run runtime tests and record results
+        timeout-minutes: 4
+        run: |
+          xcodebuild -project CollaCast16x9.xcodeproj -scheme CollaCastRuntime \
+            -configuration Debug -destination "platform=iOS Simulator,id=$SIM_UDID" \
+            -derivedDataPath build-sim -resultBundlePath runtime-tests.xcresult \
+            -parallel-testing-enabled NO -test-timeouts-enabled YES \
+            -default-test-execution-time-allowance 35 -maximum-test-execution-time-allowance 45 \
+            test-without-building
+
+      - name: Preserve simulator test results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: collacast-simulator-results
+          path: runtime-tests.xcresult
+          if-no-files-found: ignore
 
   deploy-pages:
     needs: build

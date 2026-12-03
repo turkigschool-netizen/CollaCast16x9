@@ -1,9 +1,7 @@
 import Foundation
 import Network
 
-/// Lightweight Network.framework HTTP/1.1 keep-alive server supporting LL-HLS blocking playlist reload
-/// (`_HLS_msn`, `_HLS_part`), partial preload hints (`part_*.m4s`), Byte-Range requests (`206 Partial Content`),
-/// and live crop configuration endpoints.
+/// Local HTTP/1.1 server for HLS playlists, fMP4 segments, and broadcast configuration.
 final class LocalHTTPServer: @unchecked Sendable {
     private let requestedPort: UInt16
     private let store: HLSMemoryStore
@@ -222,7 +220,6 @@ final class LocalHTTPServer: @unchecked Sendable {
             components = URLComponents(string: "http://localhost" + (rawTarget.hasPrefix("/") ? rawTarget : "/\(rawTarget)"))
         }
         let path = components?.path ?? (rawTarget.split(separator: "?").first.map(String.init) ?? "/")
-        let queryItems = components?.queryItems ?? []
         let isHead = (method == "HEAD")
         requestLogger?("\(method) \(rawTarget)")
 
@@ -238,55 +235,18 @@ final class LocalHTTPServer: @unchecked Sendable {
 
         switch (method, path) {
         case ("GET", "/live.m3u8"), ("HEAD", "/live.m3u8"):
-            if let msnStr = queryItems.first(where: { $0.name == "_HLS_msn" })?.value,
-               let targetMsn = Int(msnStr) {
-                let targetPart = queryItems.first(where: { $0.name == "_HLS_part" })?.value.flatMap(Int.init)
-                store.waitForPlaylist(targetMsn: targetMsn, targetPart: targetPart, timeoutSeconds: 1.5) { [weak self] playlist in
-                    self?.queue.async {
-                        guard let self else { return }
-                        if let playlist, let data = playlist.data(using: .utf8) {
-                            self.sendResponse(status: "200 OK", contentType: "application/vnd.apple.mpegurl", body: data, headOnly: isHead, keepAlive: keepAlive, trailingBuffer: trailingBuffer, connection: connection)
-                        } else {
-                            self.sendResponse(status: "503 Service Unavailable", contentType: "text/plain", body: Data("Buffering stream".utf8), extraHeaders: ["Retry-After": "1"], headOnly: isHead, keepAlive: keepAlive, trailingBuffer: trailingBuffer, connection: connection)
-                        }
-                    }
-                }
-                return
-            }
-
             if let playlist = store.buildPlaylist(), let data = playlist.data(using: .utf8) {
                 sendResponse(status: "200 OK", contentType: "application/vnd.apple.mpegurl", body: data, headOnly: isHead, keepAlive: keepAlive, trailingBuffer: trailingBuffer, connection: connection)
             } else {
                 sendResponse(status: "503 Service Unavailable", contentType: "text/plain", body: Data("Buffering stream".utf8), extraHeaders: ["Retry-After": "1"], headOnly: isHead, keepAlive: keepAlive, trailingBuffer: trailingBuffer, connection: connection)
             }
 
-        case ("GET", "/init.mp4"), ("HEAD", "/init.mp4"):
-            if let initData = store.getInitSegment() {
+        case ("GET", let p) where p.hasPrefix("/init_") && p.hasSuffix(".mp4"),
+             ("HEAD", let p) where p.hasPrefix("/init_") && p.hasSuffix(".mp4"):
+            if let index = Int(p.dropFirst(6).dropLast(4)), let initData = store.getInitSegment(index: index) {
                 sendDataWithOptionalRange(data: initData, contentType: "video/mp4", rangeHeader: rangeHeader, headOnly: isHead, keepAlive: keepAlive, trailingBuffer: trailingBuffer, connection: connection)
             } else {
                 sendResponse(status: "404 Not Found", contentType: "text/plain", body: Data(), headOnly: isHead, keepAlive: keepAlive, trailingBuffer: trailingBuffer, connection: connection)
-            }
-
-        case ("GET", let p) where p.hasPrefix("/part_") && p.hasSuffix(".m4s"),
-             ("HEAD", let p) where p.hasPrefix("/part_") && p.hasSuffix(".m4s"):
-            let numStr = p.replacingOccurrences(of: "/part_", with: "").replacingOccurrences(of: ".m4s", with: "")
-            guard let globalIdx = Int(numStr) else {
-                sendResponse(status: "404 Not Found", contentType: "text/plain", body: Data(), headOnly: isHead, keepAlive: keepAlive, trailingBuffer: trailingBuffer, connection: connection)
-                return
-            }
-            if let partData = store.getPart(globalIndex: globalIdx) {
-                sendDataWithOptionalRange(data: partData, contentType: "video/iso.segment", rangeHeader: rangeHeader, headOnly: isHead, keepAlive: keepAlive, trailingBuffer: trailingBuffer, connection: connection)
-            } else {
-                store.waitForPart(globalIndex: globalIdx, timeoutSeconds: 1.5) { [weak self] partData in
-                    self?.queue.async {
-                        guard let self else { return }
-                        if let partData {
-                            self.sendDataWithOptionalRange(data: partData, contentType: "video/iso.segment", rangeHeader: rangeHeader, headOnly: isHead, keepAlive: keepAlive, trailingBuffer: trailingBuffer, connection: connection)
-                        } else {
-                            self.sendResponse(status: "404 Not Found", contentType: "text/plain", body: Data(), headOnly: isHead, keepAlive: keepAlive, trailingBuffer: trailingBuffer, connection: connection)
-                        }
-                    }
-                }
             }
 
         case ("GET", let p) where p.hasPrefix("/seg_") && p.hasSuffix(".m4s"),
@@ -321,7 +281,7 @@ final class LocalHTTPServer: @unchecked Sendable {
             store.onStopRequested?()
 
         case ("GET", "/"):
-            let info = "CollaCast 16:9 Local LL-HLS Server Active\nStream: /live.m3u8\nStatus: /status\nDirect TCP: \(CropConfiguration.directStreamPort)\n"
+            let info = "CollaCast 16:9 Local HLS Server Active\nStream: /live.m3u8\nStatus: /status\nDirect TCP: \(CropConfiguration.directStreamPort)\n"
             sendResponse(status: "200 OK", contentType: "text/plain; charset=utf-8", body: Data(info.utf8), headOnly: false, keepAlive: keepAlive, trailingBuffer: trailingBuffer, connection: connection)
 
         default:

@@ -91,7 +91,7 @@ struct ContentView: View {
         if extDisplay.isConnected {
             return "وضع المرآة الفوري 16:9 نشط (\(extDisplay.screenSizeDescription))"
         } else if controller.isAirPlayActive {
-            return "وضع AirPlay بالخلفية (LL-HLS) نشط"
+            return "وضع AirPlay بالخلفية (HLS) نشط"
         }
         return "عرض CollaNote الأصلي 16:9 عبر AirPlay"
     }
@@ -100,7 +100,7 @@ struct ContentView: View {
         if extDisplay.isConnected && controller.isExtensionActive {
             return String(format: "استجابة فورية (داخل الآيباد %.0fms | %.0ffps) — ضع CollaNote أعلى الشاشة واترك CollaCast شريطًا بالأسفل.", directClient.pipelineLatencyMs, directClient.directFPS)
         } else if controller.isAirPlayActive {
-            return "يعمل حتى عند فتح CollaNote بملء الشاشة أو التنقل بين التطبيقات (~1.5s تأخير LL-HLS)."
+            return "يعمل حتى عند فتح CollaNote بملء الشاشة أو التنقل بين التطبيقات."
         } else if controller.isExtensionActive {
             return "لأسرع استجابة للقلم: فعّل انعكاس الشاشة من مركز التحكم. وللتنقل الحر بالخلفية اضغط اختيار التلفزيون."
         } else {
@@ -296,7 +296,7 @@ struct ContentView: View {
                 }
                 .pickerStyle(.segmented)
 
-                Picker("نمط البث (LL-HLS)", selection: $controller.selectedProfile) {
+                Picker("نمط البث (HLS)", selection: $controller.selectedProfile) {
                     ForEach(AirPlayCastController.LatencyProfile.allCases) { profile in
                         Text(profile.label).tag(profile)
                     }
@@ -321,7 +321,7 @@ struct ContentView: View {
 
                 if let snap = controller.status {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text("IP: \(snap.lanIPv4 ?? "-") | قص: \(snap.cropRectDescription) | اتجاه خام: \(snap.rawOrientation) | أجزاء LL-HLS: \(snap.partsGenerated) | صوت: \(snap.audioBuffersReceived)")
+                        Text("IP: \(snap.lanIPv4 ?? "-") | قص: \(snap.cropRectDescription) | اتجاه خام: \(snap.rawOrientation) | مقاطع HLS: \(snap.segmentsGenerated) | صوت: \(snap.audioBuffersReceived)")
                             .font(.caption2.monospaced())
                             .foregroundStyle(.secondary)
                         if let url = controller.streamURLString {

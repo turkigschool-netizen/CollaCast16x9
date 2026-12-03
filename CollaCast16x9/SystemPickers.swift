@@ -91,7 +91,7 @@ struct DirectSampleDisplayView: UIViewRepresentable {
     }
 }
 
-/// Keeps the `AVPlayer` alive during background transitions when AirPlay Video (LL-HLS) is active.
+/// Keeps the `AVPlayer` alive during background transitions when AirPlay Video is active.
 final class DetachingPlayerUIView: UIView {
     private var resignObserver: NSObjectProtocol?
     private var activeObserver: NSObjectProtocol?

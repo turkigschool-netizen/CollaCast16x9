@@ -83,26 +83,17 @@ final class PixelCropPipeline {
             .cropped(to: ciCrop)
             .transformed(by: CGAffineTransform(translationX: -ciCrop.minX, y: -ciCrop.minY))
 
-        let scaleX = CGFloat(targetW) / max(1.0, ciCrop.width)
-        let scaleY = CGFloat(targetH) / max(1.0, ciCrop.height)
-        if abs(scaleX - 1.0) > 0.001 || abs(scaleY - 1.0) > 0.001 {
-            if let lanczos = CIFilter(name: "CILanczosScaleTransform") {
-                lanczos.setValue(cropped, forKey: kCIInputImageKey)
-                lanczos.setValue(scaleY, forKey: kCIInputScaleKey)
-                lanczos.setValue(scaleX / max(0.0001, scaleY), forKey: kCIInputAspectRatioKey)
-                if let lanczosOut = lanczos.outputImage {
-                    cropped = lanczosOut
-                } else {
-                    cropped = cropped.transformed(by: CGAffineTransform(scaleX: scaleX, y: scaleY))
-                }
-            } else {
-                cropped = cropped.transformed(by: CGAffineTransform(scaleX: scaleX, y: scaleY))
-            }
+        let scale = CGFloat(targetW) / ciCrop.width
+        if scale != 1.0 {
+            cropped = cropped.clampedToExtent().applyingFilter(
+                "CILanczosScaleTransform",
+                parameters: [kCIInputScaleKey: scale, kCIInputAspectRatioKey: 1.0]
+            )
         }
 
         // Clamp exact destination bounds to prevent 1px edge bleed after Lanczos filtering.
         let renderRect = CGRect(x: 0, y: 0, width: targetW, height: targetH)
-        let finalImage = cropped.clampedToExtent().cropped(to: renderRect)
+        let finalImage = cropped.cropped(to: renderRect)
 
         // CoreImage uses bottom-left origin while CVPixelBuffer stores row 0 at the top-left;
         // `isFlipped = true` renders right-side up onto CVPixelBuffer memory.

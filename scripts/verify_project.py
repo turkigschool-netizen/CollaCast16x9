@@ -74,7 +74,8 @@ def verify_extension_safety_and_imports():
     assert_true("destination.isFlipped = true" in pipe, "PixelCropPipeline must flip CIRenderDestination to top-left origin")
     assert_true("CILanczosScaleTransform" in pipe, "PixelCropPipeline should use Lanczos scaling for sharp pen strokes")
     store = (ROOT / "CollaCastBroadcast/HLSMemoryStore.swift").read_text(encoding="utf-8")
-    assert_true("#EXT-X-INDEPENDENT-SEGMENTS" in store and "seg_\\(seg.msn).m4s" in store and "#EXT-X-PART:" in store, "HLSMemoryStore must emit independent LL-HLS parts and segments")
+    assert_true("#EXT-X-INDEPENDENT-SEGMENTS" in store and "seg_\\(segment.index).m4s" in store, "HLSMemoryStore must emit independent segments")
+    assert_true("#EXT-X-PART" not in store and "CAN-BLOCK-RELOAD" not in store, "HTTP/1.1 must use a standard HLS playlist")
     srv = (ROOT / "CollaCastBroadcast/LocalHTTPServer.swift").read_text(encoding="utf-8")
     assert_true("keep-alive" in srv and "206 Partial Content" in srv, "LocalHTTPServer must support HTTP/1.1 keep-alive and Byte-Range requests")
     print("[PASS] Extension API safety, Swift imports, 420v memory pooling, IDR HLS & keep-alive verified.")
@@ -88,16 +89,11 @@ def verify_crop_math():
     ]
     for name, w, h in ipads:
         for nw in [1.0, 0.85, 0.5]:
-            crop_w = w * nw
-            crop_h = crop_w * (9.0 / 16.0)
-            if crop_h > h:
-                crop_h = h
-                crop_w = crop_h * (16.0 / 9.0)
-            even_w = max(16.0, math.floor(crop_w / 2.0) * 2.0)
-            even_h = max(9.0, math.floor((even_w * 9.0 / 16.0) / 2.0) * 2.0)
-            ratio = even_w / even_h
-            assert_true(abs(ratio - (16.0 / 9.0)) < 0.01, f"Aspect drift on {name}: {even_w}x{even_h} ({ratio})")
-            assert_true(even_w <= w and even_h <= h, f"Out-of-bounds crop on {name}: {even_w}x{even_h}")
+            blocks = math.floor(min(w * nw, h * 16.0 / 9.0) / 32.0)
+            crop_w = max(16, blocks * 32)
+            crop_h = max(9, blocks * 18)
+            assert_true(crop_w * 9 == crop_h * 16, f"Aspect drift on {name}: {crop_w}x{crop_h}")
+            assert_true(crop_w <= w and crop_h <= h, f"Out-of-bounds crop on {name}: {crop_w}x{crop_h}")
     print("[PASS] 16:9 crop geometry invariants verified across iPad screen dimensions.")
 
 if __name__ == "__main__":

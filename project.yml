@@ -15,6 +15,20 @@ settings:
     SUPPORTS_MACCATALYST: "NO"
     ENABLE_USER_SCRIPT_SANDBOXING: "YES"
 
+schemes:
+  CollaCast16x9:
+    build:
+      targets:
+        CollaCast16x9: all
+  CollaCastRuntime:
+    build:
+      targets:
+        CollaCast16x9Tests: [test]
+    test:
+      config: Debug
+      targets:
+        - CollaCast16x9Tests
+
 targets:
   CollaCast16x9:
     type: application
@@ -83,11 +97,7 @@ targets:
       - path: CollaCastBroadcast/HLSSegmentEncoder.swift
       - path: CollaCastBroadcast/PixelCropPipeline.swift
       - path: CollaCastBroadcast/LiveH264StreamEncoder.swift
-    dependencies:
-      - target: CollaCast16x9
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.collacast.app.tests
-        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/CollaCast16x9.app/CollaCast16x9"
-        BUNDLE_LOADER: "$(TEST_HOST)"
         GENERATE_INFOPLIST_FILE: "YES"

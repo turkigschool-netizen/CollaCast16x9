@@ -16,14 +16,14 @@ struct CropConfiguration: Codable, Equatable, Sendable {
     var targetFPS: Int
     /// Target H.264 average bitrate in bits per second.
     var bitrateBps: Int
-    /// Partial segment duration in seconds for LL-HLS (0.20s parts grouped into ~0.8s parent segments).
+    /// Duration in seconds of each independently decodable HLS segment.
     var segmentDurationSeconds: Double
     /// Controls ReplayKit orientation compensation when needed across iPad models.
     var orientationMode: OrientationMode
-    /// Enables or pauses the background LL-HLS writer to conserve extension memory when using Mirror mode.
+    /// Enables or pauses the background HLS writer when using the direct display.
     var hlsEnabled: Bool
 
-    static let partsPerFullSegment = 4
+    static let minimumHLSSegments = 4
 
     enum ResolutionPreset: String, Codable, CaseIterable, Identifiable, Sendable {
         case p1080 = "1080p"
@@ -121,25 +121,18 @@ struct CropConfiguration: Codable, Equatable, Sendable {
         let displayH = max(9.0, size.height)
 
         let clampedWFrac = min(max(normalizedWidth, 0.25), 1.0)
-        var cropW = displayW * clampedWFrac
-        var cropH = cropW * (9.0 / 16.0)
-
-        if cropH > displayH {
-            cropH = displayH
-            cropW = cropH * (16.0 / 9.0)
-        }
-
-        // Ensure even integer dimensions for YUV 4:2:0 / H.264 encoding
-        let evenW = max(16.0, floor(cropW / 2.0) * 2.0)
-        let evenH = max(9.0, floor((evenW * 9.0 / 16.0) / 2.0) * 2.0)
-
-        let maxX = max(0.0, displayW - evenW)
-        let maxY = max(0.0, displayH - evenH)
+        let availableWidth = min(displayW * clampedWFrac, displayH * 16.0 / 9.0)
+        // Each 32×18 block keeps both source dimensions even and preserves 16:9 exactly.
+        let blocks = floor(availableWidth / 32.0)
+        let cropW = max(16.0, blocks * 32.0)
+        let cropH = max(9.0, blocks * 18.0)
+        let maxX = displayW - cropW
+        let maxY = displayH - cropH
 
         let x = floor(min(max(normalizedX, 0.0), 1.0) * maxX)
         let y = floor(min(max(normalizedY, 0.0), 1.0) * maxY)
 
-        return CGRect(x: x, y: y, width: evenW, height: evenH)
+        return CGRect(x: x, y: y, width: cropW, height: cropH)
     }
 
     /// Converts top-left origin crop rect into CoreImage bottom-left origin coordinates.

@@ -68,6 +68,8 @@ final class AirPlayCastController: ObservableObject {
     private var failedEndObserver: NSObjectProtocol?
     private var stalledObserver: NSObjectProtocol?
     private var lastPushedConfig: CropConfiguration?
+    private var isPollingExtension = false
+    private var isPushingConfig = false
 
     private var waitingSince: Date?
     private var lastReconnectTime: Date = .distantPast
@@ -128,7 +130,7 @@ final class AirPlayCastController: ObservableObject {
         updateAudioSession(forExternalAirPlayVideo: false)
 
         player.allowsExternalPlayback = true
-        player.usesExternalPlaybackWhileExternalScreenIsActive = true
+        player.usesExternalPlaybackWhileExternalScreenIsActive = false
         player.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
         player.automaticallyWaitsToMinimizeStalling = false
         player.isMuted = true
@@ -166,6 +168,13 @@ final class AirPlayCastController: ObservableObject {
         }
         if !shouldUseHLS && isPlayerAttached {
             detachPlayer()
+        }
+        if isExtensionActive {
+            if isAirPlayActive {
+                DirectStreamClient.shared.stop()
+            } else {
+                DirectStreamClient.shared.start()
+            }
         }
     }
 
@@ -207,6 +216,10 @@ final class AirPlayCastController: ObservableObject {
     }
 
     func pollOnce() async {
+        guard !isPollingExtension else { return }
+        isPollingExtension = true
+        defer { isPollingExtension = false }
+
         let port = CropConfiguration.defaultPort
         guard let statusURL = URL(string: "http://127.0.0.1:\(port)/status") else { return }
 
@@ -226,15 +239,15 @@ final class AirPlayCastController: ObservableObject {
             if snap.isStreaming {
                 if !self.isExtensionActive {
                     self.broadcastStartedAt = Date()
-                    DirectStreamClient.shared.start(port: CropConfiguration.directStreamPort)
+                    self.isExtensionActive = true
+                    self.syncTransportMode()
                 }
-                self.isExtensionActive = true
                 await checkPrivacyAutoStop()
 
                 if self.lastPushedConfig != self.config {
                     await pushConfigToExtension()
                 }
-                if config.hlsEnabled && snap.segmentsGenerated >= 1 {
+                if config.hlsEnabled && snap.segmentsGenerated >= CropConfiguration.minimumHLSSegments {
                     attachPlayerIfNeeded(using: snap)
                     evaluatePlaybackHealth(using: snap)
                 }
@@ -305,9 +318,14 @@ final class AirPlayCastController: ObservableObject {
     }
 
     func pushConfigToExtension() async {
+        guard !isPushingConfig else { return }
+        isPushingConfig = true
+        defer { isPushingConfig = false }
+
+        let submittedConfig = config
         let port = CropConfiguration.defaultPort
         guard let url = URL(string: "http://127.0.0.1:\(port)/config") else { return }
-        guard let body = try? JSONEncoder().encode(config) else { return }
+        guard let body = try? JSONEncoder().encode(submittedConfig) else { return }
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -318,7 +336,7 @@ final class AirPlayCastController: ObservableObject {
         do {
             let (_, response) = try await URLSession.shared.data(for: request)
             if let http = response as? HTTPURLResponse, http.statusCode == 200 {
-                lastPushedConfig = config
+                lastPushedConfig = submittedConfig
                 errorMessage = nil
             }
         } catch {
@@ -372,7 +390,8 @@ final class AirPlayCastController: ObservableObject {
 
     func reconnectPlayer() {
         detachPlayer()
-        if let snap = status, snap.isStreaming, config.hlsEnabled, snap.segmentsGenerated >= 1 {
+        if let snap = status, snap.isStreaming, config.hlsEnabled,
+           snap.segmentsGenerated >= CropConfiguration.minimumHLSSegments {
             attachPlayerIfNeeded(using: snap)
         }
     }
