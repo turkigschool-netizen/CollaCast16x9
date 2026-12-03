@@ -43,6 +43,8 @@ targets:
       path: CollaCast16x9/Info.plist
       properties:
         CFBundleDisplayName: "CollaCast 16:9"
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         LSRequiresIPhoneOS: true
         UILaunchScreen: {}
         UIApplicationSupportsIndirectInputEvents: true
@@ -73,6 +75,8 @@ targets:
       path: CollaCastBroadcast/Info.plist
       properties:
         CFBundleDisplayName: "CollaCast 16:9 Broadcast"
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         NSExtension:
           NSExtensionPointIdentifier: com.apple.broadcast-services-upload
           NSExtensionPrincipalClass: "$(PRODUCT_MODULE_NAME).SampleHandler"

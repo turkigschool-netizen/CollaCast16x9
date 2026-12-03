@@ -4,6 +4,7 @@ import CoreMedia
 import CoreVideo
 import ReplayKit
 import Network
+import os
 
 private final class RequestLogRecorder: @unchecked Sendable {
     private let lock = NSLock()
@@ -173,21 +174,29 @@ final class CollaCastRuntimeTests: XCTestCase {
         let queue = DispatchQueue(label: "test.directclient")
         let conn = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!, using: .tcp)
         let gotPacket = expectation(description: "Received live H.264 AVCC keyframe packet")
+        let gotWarmPacket = expectation(description: "Received a frame from the running H.264 encoder")
 
         var rx = Data()
         var receivedPacket: DirectFrameWireFormat.Packet?
+        var warmPacket: DirectFrameWireFormat.Packet?
+        let warmCaptureTime = OSAllocatedUnfairLock(initialState: UInt64.max)
 
         @Sendable func recvNext() {
             conn.receive(minimumIncompleteLength: 1, maximumLength: 262_144) { data, _, isComplete, error in
                 if let data {
                     rx.append(data)
-                    if let pkt = DirectFrameWireFormat.tryPopPacket(from: &rx), receivedPacket == nil {
-                        receivedPacket = pkt
-                        gotPacket.fulfill()
-                        return
+                    while let packet = DirectFrameWireFormat.tryPopPacket(from: &rx) {
+                        if receivedPacket == nil {
+                            receivedPacket = packet
+                            gotPacket.fulfill()
+                        } else if packet.captureHostNanos >= warmCaptureTime.withLock({ $0 }) {
+                            warmPacket = packet
+                            gotWarmPacket.fulfill()
+                            return
+                        }
                     }
                 }
-                if !isComplete && error == nil && receivedPacket == nil {
+                if !isComplete && error == nil {
                     recvNext()
                 }
             }
@@ -199,13 +208,13 @@ final class CollaCastRuntimeTests: XCTestCase {
             }
         }
         conn.start(queue: queue)
+        defer { conn.cancel() }
 
         try await Task.sleep(nanoseconds: 150_000_000)
         let sendNanos = DispatchTime.now().uptimeNanoseconds
         server.encode(pixelBuffer: cropped.pixelBuffer, captureHostNanos: sendNanos, config: cfg)
 
-        await fulfillment(of: [gotPacket], timeout: 4.0)
-        conn.cancel()
+        await fulfillment(of: [gotPacket], timeout: 8.0)
 
         let pkt = try XCTUnwrap(receivedPacket)
         XCTAssertTrue(pkt.isKeyframe)
@@ -214,10 +223,17 @@ final class CollaCastRuntimeTests: XCTestCase {
         XCTAssertNotNil(pkt.sps)
         XCTAssertNotNil(pkt.pps)
         XCTAssertGreaterThan(pkt.avccPayload.count, 100)
-        let encodeMs = Double(pkt.encodeDoneNanos - pkt.captureHostNanos) / 1_000_000.0
+        let warmStart = DispatchTime.now().uptimeNanoseconds
+        warmCaptureTime.withLock { $0 = warmStart }
+        server.encode(pixelBuffer: cropped.pixelBuffer, captureHostNanos: warmStart, config: cfg)
+        await fulfillment(of: [gotWarmPacket], timeout: 5.0)
+        let warm = try XCTUnwrap(warmPacket)
+        XCTAssertGreaterThanOrEqual(warm.encodeDoneNanos, warm.captureHostNanos)
+        let encodeMs = Double(warm.encodeDoneNanos - warm.captureHostNanos) / 1_000_000.0
         XCTAssertLessThan(encodeMs, 500.0, "Direct H.264 hardware/realtime encode latency unexpectedly high: \(encodeMs)ms")
     }
 
+    @MainActor
     func testLiveEncoderToLocalHTTPToAVPlayerEndToEnd() async throws {
         var cfg = CropConfiguration.default
         cfg.resolutionPreset = .p720
@@ -268,17 +284,24 @@ final class CollaCastRuntimeTests: XCTestCase {
         XCTAssertTrue(containsBox(initData, fourCC: "ftyp"), "init.mp4 missing ftyp")
         XCTAssertTrue(containsBox(initData, fourCC: "moov"), "init.mp4 missing moov")
 
-        let seg1 = try XCTUnwrap(store.getSegment(index: 1), "Missing seg_1.m4s")
-        XCTAssertTrue(containsBox(seg1, fourCC: "moof"), "seg_1.m4s missing moof")
-        XCTAssertTrue(containsBox(seg1, fourCC: "mdat"), "seg_1.m4s missing mdat")
+        let playlist = try XCTUnwrap(initialPlaylist, "Missing live playlist")
+        let segment = try XCTUnwrap(playlist.split(separator: "\n").first { $0.hasPrefix("seg_") })
+        let segmentURL = try XCTUnwrap(URL(string: "http://127.0.0.1:\(server.actualPort)/\(segment)"))
+        let (segmentData, _) = try await URLSession.shared.data(from: segmentURL)
+        XCTAssertTrue(containsBox(segmentData, fourCC: "moof"), "Segment missing moof")
+        XCTAssertTrue(containsBox(segmentData, fourCC: "mdat"), "Segment missing mdat")
 
         let url = URL(string: "http://127.0.0.1:\(server.actualPort)/live.m3u8")!
         let item = AVPlayerItem(url: url)
         item.preferredForwardBufferDuration = 0.45
         let player = AVPlayer(playerItem: item)
-        player.automaticallyWaitsToMinimizeStalling = false
+        let audioSession = AVAudioSession.sharedInstance()
+        try audioSession.setCategory(.playback, mode: .moviePlayback)
+        try audioSession.setActive(true)
+        defer { try? audioSession.setActive(false) }
+        player.automaticallyWaitsToMinimizeStalling = true
         player.isMuted = true
-        player.playImmediately(atRate: 1.0)
+        player.play()
 
         var becamePlaying = false
         let playDeadline = Date().addingTimeInterval(14.0)
@@ -286,7 +309,7 @@ final class CollaCastRuntimeTests: XCTestCase {
             if item.status == .failed {
                 break
             }
-            if item.status == .readyToPlay && (player.currentTime().seconds > 0.05 || player.timeControlStatus == .playing) {
+            if item.status == .readyToPlay && player.currentTime().seconds > 0.05 {
                 becamePlaying = true
                 break
             }

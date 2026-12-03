@@ -70,6 +70,9 @@ jobs:
           file "$APPEX/CollaCastBroadcast"
           plutil -lint "$APP/Info.plist"
           plutil -lint "$APPEX/Info.plist"
+          for bundle in "$APP" "$APPEX"; do
+            /usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$bundle/Info.plist" | grep -Fx "$GITHUB_RUN_NUMBER"
+          done
           /usr/libexec/PlistBuddy -c "Print :UIBackgroundModes:0" "$APP/Info.plist" | grep -qx "audio"
           /usr/libexec/PlistBuddy -c "Print :NSExtension:NSExtensionPointIdentifier" "$APPEX/Info.plist" | grep -qx "com.apple.broadcast-services-upload"
           /usr/libexec/PlistBuddy -c "Print :NSExtension:RPBroadcastProcessMode" "$APPEX/Info.plist" | grep -qx "RPBroadcastProcessModeSampleBuffer"

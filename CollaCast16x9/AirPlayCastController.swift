@@ -132,7 +132,7 @@ final class AirPlayCastController: ObservableObject {
         player.allowsExternalPlayback = true
         player.usesExternalPlaybackWhileExternalScreenIsActive = false
         player.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
-        player.automaticallyWaitsToMinimizeStalling = false
+        player.automaticallyWaitsToMinimizeStalling = true
         player.isMuted = true
 
         kvoAirPlayToken = player.observe(\.isExternalPlaybackActive, options: [.initial, .new]) { [weak self] player, _ in
@@ -278,7 +278,8 @@ final class AirPlayCastController: ObservableObject {
         if player.timeControlStatus == .waitingToPlayAtSpecifiedRate {
             if waitingSince == nil {
                 waitingSince = Date()
-            } else if let since = waitingSince, Date().timeIntervalSince(since) > 3.5, snap.segmentsGenerated >= 2 {
+            } else if let since = waitingSince,
+                      Date().timeIntervalSince(since) > (player.currentTime().seconds > 0 ? 3.5 : 12) {
                 triggerAutoReconnectIfEligible()
             }
         } else {
@@ -383,7 +384,8 @@ final class AirPlayCastController: ObservableObject {
 
         player.replaceCurrentItem(with: item)
         player.isMuted = !isAirPlayActive
-        player.playImmediately(atRate: 1.0)
+        waitingSince = nil
+        player.play()
         isPlayerAttached = true
         errorMessage = nil
     }
