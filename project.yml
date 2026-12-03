@@ -32,12 +32,6 @@ targets:
         LSRequiresIPhoneOS: true
         UILaunchScreen: {}
         UIApplicationSupportsIndirectInputEvents: true
-        UIApplicationSceneManifest:
-          UIApplicationSupportsMultipleScenes: false
-          UISceneConfigurations:
-            UIWindowSceneSessionRoleExternalDisplayNonInteractive:
-              - UISceneConfigurationName: "External Display"
-                UISceneDelegateClassName: "$(PRODUCT_MODULE_NAME).ExternalDisplaySceneDelegate"
         UIBackgroundModes:
           - audio
         NSLocalNetworkUsageDescription: "Streams your calibrated 16:9 CollaNote window locally over Wi-Fi to your AirPlay TV without external servers."

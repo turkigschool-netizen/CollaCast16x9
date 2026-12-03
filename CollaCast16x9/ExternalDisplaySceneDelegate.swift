@@ -11,41 +11,64 @@ final class ExternalDisplayState: ObservableObject {
     @Published var screenSizeDescription = "-"
     @Published var showLatencyProbeOverlay = false
 
+    private var externalWindow: UIWindow?
+    private var connectObserver: NSObjectProtocol?
+    private var disconnectObserver: NSObjectProtocol?
+    private var isMonitoring = false
+
     private init() {}
-}
 
-/// Renders a true 16:9 `AVSampleBufferDisplayLayer` directly onto a connected external/AirPlay
-/// Mirroring display via `UIWindowSceneSessionRoleExternalDisplayNonInteractive`, bypassing HLS segment
-/// buffering completely for ultra-low classroom pencil latency.
-final class ExternalDisplaySceneDelegate: UIResponder, UIWindowSceneDelegate {
-    var window: UIWindow?
+    func startMonitoring() {
+        guard !isMonitoring else { return }
+        isMonitoring = true
 
-    func scene(
-        _ scene: UIScene,
-        willConnectTo session: UISceneSession,
-        options connectionOptions: UIScene.ConnectionOptions
-    ) {
-        guard let windowScene = scene as? UIWindowScene,
-              session.role == .windowExternalDisplayNonInteractive else { return }
-
-        let bounds = windowScene.coordinateSpace.bounds
-        let extWindow = UIWindow(windowScene: windowScene)
-        extWindow.rootViewController = UIHostingController(rootView: ExternalDisplayRootView())
-        self.window = extWindow
-        extWindow.makeKeyAndVisible()
-
-        Task { @MainActor in
-            ExternalDisplayState.shared.isConnected = true
-            ExternalDisplayState.shared.screenSizeDescription = "\(Int(bounds.width))×\(Int(bounds.height))"
+        connectObserver = NotificationCenter.default.addObserver(
+            forName: UIScreen.didConnectNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.refreshExternalScreens()
+            }
         }
+
+        disconnectObserver = NotificationCenter.default.addObserver(
+            forName: UIScreen.didDisconnectNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.refreshExternalScreens()
+            }
+        }
+
+        refreshExternalScreens()
     }
 
-    func sceneDidDisconnect(_ scene: UIScene) {
-        window = nil
-        Task { @MainActor in
-            ExternalDisplayState.shared.isConnected = false
-            ExternalDisplayState.shared.screenSizeDescription = "-"
+    func refreshExternalScreens() {
+        let screens = UIScreen.screens
+        guard screens.count > 1, let targetScreen = screens.last else {
+            externalWindow?.isHidden = true
+            externalWindow = nil
+            isConnected = false
+            screenSizeDescription = "-"
+            return
         }
+
+        if let existing = externalWindow, existing.screen == targetScreen {
+            isConnected = true
+            screenSizeDescription = "\(Int(targetScreen.bounds.width))×\(Int(targetScreen.bounds.height))"
+            return
+        }
+
+        let extWindow = UIWindow(frame: targetScreen.bounds)
+        extWindow.screen = targetScreen
+        extWindow.rootViewController = UIHostingController(rootView: ExternalDisplayRootView())
+        extWindow.isHidden = false
+        self.externalWindow = extWindow
+
+        isConnected = true
+        screenSizeDescription = "\(Int(targetScreen.bounds.width))×\(Int(targetScreen.bounds.height))"
     }
 }
 

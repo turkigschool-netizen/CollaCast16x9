@@ -110,6 +110,7 @@ final class AirPlayCastController: ObservableObject {
             }
 
         if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
+            ExternalDisplayState.shared.startMonitoring()
             startPollingExtension()
         }
     }
