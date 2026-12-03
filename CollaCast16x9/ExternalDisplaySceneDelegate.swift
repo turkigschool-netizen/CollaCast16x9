@@ -25,7 +25,8 @@ final class ExternalDisplaySceneDelegate: UIResponder, UIWindowSceneDelegate {
         willConnectTo session: UISceneSession,
         options connectionOptions: UIScene.ConnectionOptions
     ) {
-        guard let windowScene = scene as? UIWindowScene else { return }
+        guard let windowScene = scene as? UIWindowScene,
+              session.role == .windowExternalDisplayNonInteractive else { return }
 
         let bounds = windowScene.coordinateSpace.bounds
         let extWindow = UIWindow(windowScene: windowScene)
@@ -51,9 +52,6 @@ final class ExternalDisplaySceneDelegate: UIResponder, UIWindowSceneDelegate {
 private struct ExternalDisplayRootView: View {
     @ObservedObject private var directClient = DirectStreamClient.shared
     @ObservedObject private var extState = ExternalDisplayState.shared
-    @State private var now = Date()
-
-    private let probeTimer = Timer.publish(every: 0.016, on: .main, in: .common).autoconnect()
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
@@ -78,22 +76,19 @@ private struct ExternalDisplayRootView: View {
             }
 
             if extState.showLatencyProbeOverlay {
-                VStack(alignment: .trailing, spacing: 4) {
-                    Text(clockString(now))
-                        .font(.system(size: 32, weight: .bold, design: .monospaced))
-                        .foregroundColor(.yellow)
-                    Text(String(format: "In-iPad: %.1f ms | %.0f fps", directClient.pipelineLatencyMs, directClient.directFPS))
-                        .font(.caption.monospaced())
-                        .foregroundColor(.green)
+                TimelineView(.periodic(from: .now, by: 0.033)) { ctx in
+                    VStack(alignment: .trailing, spacing: 4) {
+                        Text(clockString(ctx.date))
+                            .font(.system(size: 32, weight: .bold, design: .monospaced))
+                            .foregroundColor(.yellow)
+                        Text(String(format: "In-iPad: %.1f ms | %.0f fps", directClient.pipelineLatencyMs, directClient.directFPS))
+                            .font(.caption.monospaced())
+                            .foregroundColor(.green)
+                    }
+                    .padding(12)
+                    .background(Color.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 10))
+                    .padding(18)
                 }
-                .padding(12)
-                .background(Color.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 10))
-                .padding(18)
-            }
-        }
-        .onReceive(probeTimer) { dt in
-            if extState.showLatencyProbeOverlay {
-                now = dt
             }
         }
     }

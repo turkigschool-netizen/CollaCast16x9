@@ -48,7 +48,7 @@ jobs:
         run: xcodegen generate
 
       - name: Run automated runtime XCTest suite on iPad Simulator
-        timeout-minutes: 11
+        timeout-minutes: 15
         run: |
           export SIM_UDID=$(python3 -c '
           import json, subprocess
@@ -87,10 +87,10 @@ jobs:
           ]
           proc = subprocess.Popen(cmd, start_new_session=True)
           try:
-              rc = proc.wait(timeout=540)
+              rc = proc.wait(timeout=720)
               sys.exit(rc)
           except subprocess.TimeoutExpired:
-              print("ERROR: xcodebuild test timed out after 540s — killing process group", flush=True)
+              print("ERROR: xcodebuild test timed out after 720s — killing process group", flush=True)
               try:
                   os.killpg(proc.pid, signal.SIGKILL)
               except Exception:

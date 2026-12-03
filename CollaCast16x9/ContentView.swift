@@ -8,9 +8,6 @@ struct ContentView: View {
     @State private var showFullCalibrationGuide = false
     @State private var showAdvancedOptions = false
     @State private var showLatencyProbeInPreview = false
-    @State private var probeNow = Date()
-
-    private let probeTimer = Timer.publish(every: 0.016, on: .main, in: .common).autoconnect()
 
     var body: some View {
         NavigationStack {
@@ -38,11 +35,6 @@ struct ContentView: View {
             }
             .fullScreenCover(isPresented: $showFullCalibrationGuide) {
                 CalibrationGuideOverlay(config: $controller.config, isPresented: $showFullCalibrationGuide)
-            }
-            .onReceive(probeTimer) { date in
-                if showLatencyProbeInPreview {
-                    probeNow = date
-                }
             }
         }
         .environment(\.layoutDirection, .rightToLeft)
@@ -228,12 +220,14 @@ struct ContentView: View {
                 )
 
                 if showLatencyProbeInPreview {
-                    Text(probeClockString(probeNow))
-                        .font(.title3.monospaced().bold())
-                        .foregroundColor(.yellow)
-                        .padding(6)
-                        .background(Color.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 8))
-                        .padding(8)
+                    TimelineView(.periodic(from: .now, by: 0.033)) { ctx in
+                        Text(probeClockString(ctx.date))
+                            .font(.title3.monospaced().bold())
+                            .foregroundColor(.yellow)
+                            .padding(6)
+                            .background(Color.black.opacity(0.75), in: RoundedRectangle(cornerRadius: 8))
+                            .padding(8)
+                    }
                 }
             }
 
