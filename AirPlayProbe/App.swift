@@ -74,10 +74,12 @@ final class ExternalSceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     func sceneDidEnterBackground(_ scene: UIScene) {
         log.notice("External scene entered background")
+        presenter?.setPresentationActive(false)
     }
 
     func sceneWillEnterForeground(_ scene: UIScene) {
         log.notice("External scene will enter foreground")
+        presenter?.setPresentationActive(true)
     }
 
     func sceneDidDisconnect(_ scene: UIScene) {
@@ -99,6 +101,7 @@ private final class TestPatternController: UIViewController {
     private var link: CADisplayLink?
     private var lastPhase = -1
     private var displayedFrames = 0
+    private var nextRecoveryAttempt: CFTimeInterval = 0
 
     override func loadView() {
         surface.displayLayer.videoGravity = .resizeAspect
@@ -122,9 +125,26 @@ private final class TestPatternController: UIViewController {
         link = nil
     }
 
+    func setPresentationActive(_ active: Bool) {
+        link?.isPaused = !active
+        if active {
+            surface.displayLayer.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
+            lastPhase = -1
+            nextRecoveryAttempt = 0
+        }
+    }
+
     @objc private func tick(_ link: CADisplayLink) {
         let phase = Int(link.timestamp * 2) % frames.count
         let renderer = surface.displayLayer.sampleBufferRenderer
+        if renderer.status == .failed || renderer.requiresFlushToResumeDecoding {
+            guard link.timestamp >= nextRecoveryAttempt else { return }
+            log.notice("External renderer recovery error=\((renderer.error as NSError?)?.code ?? 0)")
+            renderer.flush(removingDisplayedImage: true, completionHandler: nil)
+            nextRecoveryAttempt = link.timestamp + 1
+            lastPhase = -1
+            return
+        }
         guard phase != lastPhase, renderer.isReadyForMoreMediaData else { return }
         renderer.enqueue(frames[phase])
         lastPhase = phase
